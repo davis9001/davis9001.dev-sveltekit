@@ -42,3 +42,7 @@ EXPECTED_DB_APP_ID = "davis9001.dev-sveltekit"
 # GITHUB_OWNER_ID - Set this to your GitHub user ID to enable admin access
 # To find your GitHub ID: visit https://api.github.com/users/YOUR_USERNAME
 # GITHUB_OWNER_ID = "YOUR_GITHUB_USER_ID_HERE"
+# The owner's numeric Discord account id (not a secret: Discord shows it to
+# anyone who enables developer mode). The Discord account with this id is the
+# owner/admin (src/lib/utils/owner.ts). A Discord user name never grants admin.
+DISCORD_OWNER_ID = "293484886726279168"

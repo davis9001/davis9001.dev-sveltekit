@@ -281,7 +281,7 @@ describe('Discord OAuth - Callback', () => {
 		expect(response.headers.get('Set-Cookie')).toContain('session=');
 	});
 
-	it('should grant admin access to davis9001 without owner env config', async () => {
+	it('does NOT grant admin to a Discord account just because its username is davis9001', async () => {
 		const { GET } = await import('../../src/routes/api/auth/discord/callback/+server');
 
 		const mockDiscordUser = {
@@ -319,7 +319,7 @@ describe('Discord OAuth - Callback', () => {
 		} as any);
 
 		expect(response.status).toBe(302);
-		expect(response.headers.get('Location')).toBe('http://localhost/admin');
+		expect(response.headers.get('Location')).toBe('http://localhost/');
 
 		const cookie = response.headers.get('Set-Cookie');
 		expect(cookie).toContain('session=');
@@ -327,6 +327,57 @@ describe('Discord OAuth - Callback', () => {
 		// The payload is stored server-side now, not encoded in the cookie.
 		const session = __lastSessionPayload;
 		expect(session.login).toBe('davis9001');
+		expect(session.isOwner).toBe(false);
+		expect(session.isAdmin).toBe(false);
+	});
+
+	it('grants admin to the Discord account whose id equals DISCORD_OWNER_ID, whatever its username', async () => {
+		const { GET } = await import('../../src/routes/api/auth/discord/callback/+server');
+
+		const mockDiscordUser = {
+			id: '999999999',
+			username: 'any-name-at-all',
+			discriminator: '0',
+			email: 'davis9001@discord.com',
+			avatar: 'avatarhash'
+		};
+
+		vi.mocked(fetch)
+			.mockResolvedValueOnce({
+				ok: true,
+				json: () => Promise.resolve({ access_token: 'discord-access-token' })
+			} as any)
+			.mockResolvedValueOnce({
+				ok: true,
+				json: () => Promise.resolve(mockDiscordUser)
+			} as any);
+
+		const mockUrl = new URL('http://localhost/api/auth/discord/callback?code=test-code&state=test-oauth-state');
+		const mockCookies = makeOAuthCookies();
+		const mockPlatform = {
+			env: {
+				DB: makePermissiveDB(),
+				DISCORD_CLIENT_ID: 'test-client-id',
+				DISCORD_CLIENT_SECRET: 'test-client-secret',
+				DISCORD_OWNER_ID: '999999999'
+			}
+		};
+
+		const response = await GET({
+			url: mockUrl,
+			cookies: mockCookies,
+			platform: mockPlatform
+		} as any);
+
+		expect(response.status).toBe(302);
+		expect(response.headers.get('Location')).toBe('http://localhost/admin');
+
+		const cookie = response.headers.get('Set-Cookie');
+		expect(cookie).toContain('session=');
+
+		// The payload is stored server-side now, not encoded in the cookie.
+		const session = __lastSessionPayload;
+		expect(session.login).toBe('any-name-at-all');
 		expect(session.isOwner).toBe(true);
 		expect(session.isAdmin).toBe(true);
 	});

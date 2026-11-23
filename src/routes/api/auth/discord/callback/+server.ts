@@ -2,11 +2,7 @@ import { mergeAccounts } from '$lib/services/account-merge';
 import { recordLoginActivity } from '$lib/services/user-activity';
 import { consumeOAuthState } from '$lib/server/oauth-state';
 import { createAuthSession, getAuthSession } from '$lib/utils/db';
-import {
-	getOwnerIdentity,
-	isReservedSuperAdminUsername,
-	matchesOwnerUsername
-} from '$lib/utils/owner';
+import { getOwnerIdentity, isDiscordOwnerAccount } from '$lib/utils/owner';
 import { isRedirect, redirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
@@ -102,11 +98,10 @@ export const GET: RequestHandler = async ({ url, cookies, platform }) => {
 		// Generate unique user ID with discord prefix
 		const userId = `discord_${discordUser.id}`;
 
-		const { ownerId: appOwnerId, ownerUsername: appOwnerUsername } =
-			await getOwnerIdentity(platform);
-		const isDiscordOwner =
-			matchesOwnerUsername(discordUser.username, appOwnerUsername) ||
-			isReservedSuperAdminUsername(discordUser.username);
+		const { ownerId: appOwnerId } = await getOwnerIdentity(platform);
+		// Owner by the immutable Discord account id only (DISCORD_OWNER_ID). A
+		// Discord user name is never proof of identity: anyone can hold it.
+		const isDiscordOwner = isDiscordOwnerAccount(platform, discordUser.id);
 
 		// Check for linking mode - if user is already logged in
 		const existingSessionCookie = cookies.get('session');
@@ -236,8 +231,8 @@ export const GET: RequestHandler = async ({ url, cookies, platform }) => {
 						}
 
 						if (!isOwner) {
-							isOwner =
-								isDiscordOwner || matchesOwnerUsername(linkedUser.github_login, appOwnerUsername);
+							// The stored github_login is a user name too: never proof.
+							isOwner = isDiscordOwner;
 						}
 
 						if (isOwner && linkedUser.is_admin !== 1) {

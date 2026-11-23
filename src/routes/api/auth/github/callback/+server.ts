@@ -2,11 +2,7 @@ import { mergeAccounts } from '$lib/services/account-merge';
 import { recordLoginActivity } from '$lib/services/user-activity';
 import { consumeOAuthState } from '$lib/server/oauth-state';
 import { createAuthSession, getAuthSession } from '$lib/utils/db';
-import {
-	getOwnerIdentity,
-	isReservedSuperAdminUsername,
-	matchesOwnerUsername
-} from '$lib/utils/owner';
+import { getOwnerIdentity, matchesOwnerAccountId } from '$lib/utils/owner';
 import { isRedirect, redirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
@@ -111,30 +107,14 @@ export const GET: RequestHandler = async ({ url, cookies, platform }) => {
 			isLinkingMode = existingUser !== null;
 		}
 
-		const { ownerId: appOwnerId, ownerUsername: appOwnerUsername } =
-			await getOwnerIdentity(platform);
+		const { ownerId: appOwnerId } = await getOwnerIdentity(platform);
 
-		// Check if user is owner by ID or username
-		let isOwner = false;
-		if (appOwnerId) {
-			isOwner = githubUser.id === parseInt(appOwnerId);
-			console.log(
-				`[Auth] Owner check by ID: githubUser.id=${githubUser.id}, appOwnerId=${appOwnerId}, match=${isOwner}`
-			);
-		}
-		if (!isOwner && appOwnerUsername) {
-			isOwner = matchesOwnerUsername(githubUser.login, appOwnerUsername);
-			console.log(
-				`[Auth] Owner check by username: githubUser.login=${githubUser.login}, appOwnerUsername=${appOwnerUsername}, match=${isOwner}`
-			);
-		}
-		if (!isOwner && isReservedSuperAdminUsername(githubUser.login)) {
-			isOwner = true;
-			console.log('[Auth] Owner check by reserved username: match=true');
-		}
-		if (!appOwnerId && !appOwnerUsername) {
+		// Owner by the immutable numeric GitHub account id only. A GitHub login
+		// can be renamed and then claimed by someone else, so it never counts.
+		const isOwner = matchesOwnerAccountId(githubUser.id, appOwnerId);
+		if (!appOwnerId) {
 			console.warn(
-				'[Auth] No owner ID or username configured - only reserved superadmin usernames can be owners'
+				'[Auth] No numeric GitHub owner id configured (GITHUB_OWNER_ID or KV github_owner_id) - nobody is elevated by GitHub sign-in'
 			);
 		}
 
@@ -408,13 +388,6 @@ export const GET: RequestHandler = async ({ url, cookies, platform }) => {
 				await platform.env.KV.put('admin_first_login_completed', 'true');
 				console.log('✓ Admin first login completed - setup page is now locked');
 			}
-		}
-
-		// Log GITHUB_OWNER_ID for debugging
-		if (!appOwnerId && !appOwnerUsername) {
-			console.warn(
-				'GitHub owner identity not set - only reserved superadmin usernames can be owners. Set GITHUB_OWNER_ID or GITHUB_OWNER_USERNAME for explicit owner mapping.'
-			);
 		}
 
 		// Redirect to admin if owner, otherwise to home
