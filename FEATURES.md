@@ -277,6 +277,13 @@ Multiple variants included:
 - Secrets management
 - Rollback support
 
+## 🟢 Status Page
+
+- Public `/status` (and the same data as JSON at `/api/status`): measured website and database checks every minute, 90 days of history, and incidents the checks open and close beside ones the owner posts at `/admin/status`
+- A change shows only after two checks in a row; if the checks stop, the page says "Status checks are delayed" instead of an all-clear
+- A scheduler fetches `/api/status/ping` from outside and passes what it saw to `/api/cron/status-check` (no cron Worker in this repo yet; see `docs/STATUS_PAGE.md`)
+- Migration `0020_status_page.sql`
+
 ## 🎓 Learning Resources
 
 - [Svelte Documentation](https://svelte.dev/)

@@ -4,7 +4,7 @@
 
 <footer>
 	<div class="container">
-		<p>&copy; {currentYear} davis9001.dev | All rights reserved.</p>
+		<p>&copy; {currentYear} davis9001.dev | All rights reserved. | <a href="/status">Status</a></p>
 	</div>
 </footer>
 
@@ -15,6 +15,10 @@
 	footer {
 		border-top: 1px solid var(--color-border);
 		padding: var(--spacing-xl) 0;
+	}
+
+	footer a {
+		color: inherit;
 	}
 
 	footer p {

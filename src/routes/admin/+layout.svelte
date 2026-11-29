@@ -20,6 +20,9 @@
 		{ path: '/admin/users', label: 'Users', icon: 'users' },
 		{ path: '/admin/auth-keys', label: 'Auth Keys', icon: 'key' },
 		{ path: '/admin/ai-keys', label: 'AI Keys', icon: 'sparkles' },
+		...(data.user?.isOwner || data.user?.isSuperAdmin
+			? [{ path: '/admin/status', label: 'Status', icon: 'chart' }]
+			: []),
 		...(data.user?.isOwner
 			? [{ path: '/admin/github-sync', label: 'GitHub Sync', icon: 'github' }]
 			: []),
