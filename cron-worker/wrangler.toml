@@ -1,0 +1,17 @@
+name = "davis9001-dev-cron"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+account_id = "7170285216abcab51100eea6730677aa"
+
+# Cloudflare Pages cannot run Cron Triggers, so this small Worker fires on a schedule and
+# calls the Pages app's protected endpoint. The status page: one check a minute
+# (src/routes/api/cron/status-check). The Worker fetches /api/status/ping from outside
+# first and passes what it saw.
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+TARGET_URL = "https://davis9001.dev/api/cron/status-check"
+
+# CRON_SECRET is a secret (`wrangler secret put CRON_SECRET`); it must match the
+# CRON_SECRET on the davis9001-dev-sveltekit Pages project.

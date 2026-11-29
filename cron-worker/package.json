@@ -1,0 +1,14 @@
+{
+	"name": "davis9001-dev-cron",
+	"version": "0.0.1",
+	"private": true,
+	"scripts": {
+		"dev": "wrangler dev --test-scheduled",
+		"deploy": "wrangler deploy"
+	},
+	"devDependencies": {
+		"@cloudflare/workers-types": "^4.20240101.0",
+		"typescript": "^5.0.0",
+		"wrangler": "^4.78.0"
+	}
+}
