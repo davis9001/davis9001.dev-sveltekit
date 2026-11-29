@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GET as ping } from '../../src/routes/api/status/ping/+server';
-import { POST as check, websiteProbeFrom } from '../../src/routes/api/cron/status-check/+server';
+import { POST as check, _websiteProbeFrom } from '../../src/routes/api/cron/status-check/+server';
 import { createSqliteD1 } from '../helpers/sqlite-d1';
 
 const call = async (
@@ -32,14 +32,14 @@ describe('status routes', () => {
 	});
 
 	it('reads the probe from the query string', () => {
-		expect(websiteProbeFrom(new URLSearchParams('web=ok&ms=120&http=200'))).toEqual({
+		expect(_websiteProbeFrom(new URLSearchParams('web=ok&ms=120&http=200'))).toEqual({
 			ok: true,
 			ms: 120,
 			httpStatus: 200
 		});
-		expect(websiteProbeFrom(new URLSearchParams('web=fail'))?.ok).toBe(false);
-		expect(websiteProbeFrom(new URLSearchParams('web=maybe'))).toBeNull();
-		expect(websiteProbeFrom(new URLSearchParams('ms=1'))).toBeNull();
+		expect(_websiteProbeFrom(new URLSearchParams('web=fail'))?.ok).toBe(false);
+		expect(_websiteProbeFrom(new URLSearchParams('web=maybe'))).toBeNull();
+		expect(_websiteProbeFrom(new URLSearchParams('ms=1'))).toBeNull();
 	});
 
 	it('refuses a check without the cron secret', async () => {

@@ -16,7 +16,7 @@ function timingSafeEqual(a: string, b: string): boolean {
  * outside view this round, and the website counts as up because the check itself just ran
  * inside it.
  */
-export function websiteProbeFrom(params: URLSearchParams): WebsiteProbe | null {
+export function _websiteProbeFrom(params: URLSearchParams): WebsiteProbe | null {
 	const web = params.get('web');
 	if (web !== 'ok' && web !== 'fail') return null;
 	const number = (raw: string | null) => (raw && /^\d{1,7}$/.test(raw) ? Number(raw) : null);
@@ -36,7 +36,7 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 	const db = platform?.env?.DB;
 	if (!db) throw error(503, 'Database not available');
 
-	const result = await recordStatus(db, { website: websiteProbeFrom(url.searchParams) });
+	const result = await recordStatus(db, { website: _websiteProbeFrom(url.searchParams) });
 	return json({
 		components: Object.fromEntries(
 			Object.entries(result.components).map(([id, c]) => [id, c.status])
