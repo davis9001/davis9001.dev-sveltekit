@@ -39,7 +39,12 @@ declare global {
 				GITHUB_CLIENT_ID?: string;
 				GITHUB_CLIENT_SECRET?: string;
 				GITHUB_OWNER_ID?: string;
+				/** Display only; never decides ownership (src/lib/utils/owner.ts). */
 				GITHUB_OWNER_USERNAME?: string;
+				/** The owner's numeric Discord account id (a snowflake), in wrangler [vars].
+				 *  The Discord account with this id is the owner. A Discord user name never
+				 *  counts. Anything but digits is ignored. See src/lib/utils/owner.ts. */
+				DISCORD_OWNER_ID?: string;
 				DISCORD_CLIENT_ID?: string;
 				DISCORD_CLIENT_SECRET?: string;
 				SPOTIFY_CLIENT_ID?: string;

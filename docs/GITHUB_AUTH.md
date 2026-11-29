@@ -98,6 +98,21 @@ Or update `wrangler.toml`:
 GITHUB_OWNER_ID = "583231"  # Replace with your actual GitHub user ID
 ```
 
+### Owner and admin: by numeric id only
+
+Owner/admin is granted only by an immutable numeric account id
+(`src/lib/utils/owner.ts`). A GitHub login or a Discord user name never grants
+it: names can be renamed, released and claimed by someone else.
+
+- GitHub: `GITHUB_OWNER_ID` (or the `github_owner_id` KV key written by `/setup`).
+  A non-numeric value is ignored. `GITHUB_OWNER_USERNAME` is display only.
+- Discord: `DISCORD_OWNER_ID` in `wrangler.toml` `[vars]`, the owner's numeric
+  Discord account id (Discord: Settings > Advanced > Developer Mode, then
+  right-click your name > Copy User ID). Anything but digits is ignored.
+
+Users already marked `is_admin = 1` in D1 stay admin; this rule only decides
+who is newly elevated at sign-in.
+
 **Environment Variable Details:**
 
 - `GITHUB_CLIENT_ID`: Your GitHub OAuth App Client ID

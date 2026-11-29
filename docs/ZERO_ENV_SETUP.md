@@ -90,7 +90,7 @@ Once the designated admin user logs in for the first time, the setup page is per
 | -------------------------- | ----------------------- | ----------------------------------------------- |
 | GitHub OAuth Client ID     | `auth_config:github`    | Your GitHub OAuth App's client ID               |
 | GitHub OAuth Client Secret | `auth_config:github`    | Your GitHub OAuth App's client secret           |
-| Admin GitHub Username      | `github_owner_username` | The GitHub user who becomes the app owner/admin |
+| Admin GitHub Username      | `github_owner_id`       | Setup resolves the name to the numeric GitHub id; only the id grants owner/admin (`github_owner_username` is display only) |
 
 ### Setup Flow
 
@@ -137,7 +137,8 @@ await platform.env.KV.put(
 	})
 );
 
-// 2. Admin username is stored
+// 2. The admin's numeric GitHub id is stored (the name is display only)
+await platform.env.KV.put('github_owner_id', '583231');
 await platform.env.KV.put('github_owner_username', 'your_username');
 
 // When admin logs in for the first time:

@@ -265,7 +265,7 @@ describe('GitHub Callback Server - Extended Coverage', () => {
 	});
 
 	describe('Owner ID checking', () => {
-		it('should use username as owner when GITHUB_OWNER_ID is not numeric', async () => {
+		it('does NOT treat a non-numeric GITHUB_OWNER_ID as a username to match', async () => {
 			const mockKV = {
 				get: vi.fn().mockResolvedValue(null),
 				put: vi.fn().mockResolvedValue(undefined)
@@ -305,8 +305,8 @@ describe('GitHub Callback Server - Extended Coverage', () => {
 
 			const response = await GET(mockEvent as any);
 			expect(response.status).toBe(302);
-			// Should redirect to /admin since username matches
-			expect(response.headers.get('Location')).toContain('/admin');
+			// A user name is never an owner id, so nobody is elevated
+			expect(response.headers.get('Location')).not.toContain('/admin');
 		});
 
 		it('should fetch owner ID from KV when env var not set', async () => {
@@ -357,7 +357,7 @@ describe('GitHub Callback Server - Extended Coverage', () => {
 			expect(response.headers.get('Location')).toContain('/admin');
 		});
 
-		it('should check github_owner_username from KV', async () => {
+		it('does NOT grant owner from a github_owner_username KV match', async () => {
 			const mockKV = {
 				get: vi.fn().mockImplementation((key: string) => {
 					if (key === 'github_owner_username') {
@@ -401,7 +401,7 @@ describe('GitHub Callback Server - Extended Coverage', () => {
 
 			const response = await GET(mockEvent as any);
 			expect(response.status).toBe(302);
-			expect(response.headers.get('Location')).toContain('/admin');
+			expect(response.headers.get('Location')).not.toContain('/admin');
 		});
 
 		it('should handle KV.get error for owner ID gracefully', async () => {

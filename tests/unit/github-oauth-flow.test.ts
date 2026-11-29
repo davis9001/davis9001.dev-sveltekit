@@ -368,7 +368,7 @@ describe('GitHub Auth API', () => {
 			expect(response.headers.get('Location')).toBe('http://localhost:4220/'); // Non-owner goes to home
 		});
 
-		it('should grant admin access to davis9001 without owner env config', async () => {
+		it('does NOT grant admin to a GitHub account just because its login is davis9001', async () => {
 			const mockCookies = makeOAuthCookies(null);
 
 			const mockPlatform = {
@@ -405,7 +405,7 @@ describe('GitHub Auth API', () => {
 			} as any);
 
 			expect(response.status).toBe(302);
-			expect(response.headers.get('Location')).toBe('http://localhost:4220/admin');
+			expect(response.headers.get('Location')).toBe('http://localhost:4220/');
 
 			const cookie = response.headers.get('Set-Cookie');
 			expect(cookie).toContain('session=');
@@ -413,8 +413,8 @@ describe('GitHub Auth API', () => {
 			// Payload is stored server-side now, captured from the sessions INSERT.
 			const session = __lastSessionPayload;
 			expect(session.login).toBe('davis9001');
-			expect(session.isOwner).toBe(true);
-			expect(session.isAdmin).toBe(true);
+			expect(session.isOwner).toBe(false);
+			expect(session.isAdmin).toBe(false);
 		});
 
 		it('should store user in database when available', async () => {
@@ -571,7 +571,7 @@ describe('GitHub Auth API', () => {
 			expect(mockKVPut).toHaveBeenCalledWith('admin_first_login_completed', 'true');
 		});
 
-		it('should promote an existing owner-matching GitHub user to admin', async () => {
+		it('should promote an existing GitHub user whose numeric id matches GITHUB_OWNER_ID to admin', async () => {
 			const mockDbRun = vi.fn().mockResolvedValue({});
 			const mockCookies = makeOAuthCookies(null);
 
@@ -579,7 +579,7 @@ describe('GitHub Auth API', () => {
 				env: {
 					GITHUB_CLIENT_ID: 'test-client',
 					GITHUB_CLIENT_SECRET: 'test-secret',
-					GITHUB_OWNER_USERNAME: 'davis9001',
+					GITHUB_OWNER_ID: '12345',
 					DB: {
 						prepare: vi.fn().mockImplementation((sql: string) => {
 							if (

@@ -20,6 +20,11 @@ describe('Footer', () => {
 		expect(screen.getByText(/davis9001\.dev/)).toBeInTheDocument();
 	});
 
+	it('links to the status page', () => {
+		render(Footer);
+		expect(screen.getByRole('link', { name: 'Status' })).toHaveAttribute('href', '/status');
+	});
+
 	it('should display all rights reserved', () => {
 		render(Footer);
 		expect(screen.getByText(/all rights reserved/i)).toBeInTheDocument();

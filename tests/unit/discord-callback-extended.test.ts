@@ -861,7 +861,7 @@ describe('Discord Callback Server - Extended Coverage', () => {
 			expect(response.status).toBe(302);
 		});
 
-		it('should promote owner username logging in with Discord to admin', async () => {
+		it('does NOT promote a Discord account whose username matches the configured owner username', async () => {
 			mockFetch.mockResolvedValueOnce({
 				ok: true,
 				json: () => Promise.resolve({ access_token: 'test-token' })
@@ -946,11 +946,11 @@ describe('Discord Callback Server - Extended Coverage', () => {
 			const response = await GET(mockEvent as any);
 
 			expect(response.status).toBe(302);
-			expect(response.headers.get('Location')).toBe('http://localhost/admin');
+			expect(response.headers.get('Location')).toBe('http://localhost/');
 			// Payload is stored server-side now, captured from the sessions INSERT.
 			const session = __lastSessionPayload;
-			expect(session.isOwner).toBe(true);
-			expect(session.isAdmin).toBe(true);
+			expect(session.isOwner).toBe(false);
+			expect(session.isAdmin).toBe(false);
 		});
 	});
 
