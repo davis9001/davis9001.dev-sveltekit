@@ -16,6 +16,7 @@ const staticRoutes = [
 	'/',
 	'/portfolio',
 	'/threed',
+	'/typegpu',
 	'/blog',
 	'/privacy',
 	'/terms',

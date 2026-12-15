@@ -2,6 +2,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import typegpu from 'unplugin-typegpu/vite';
 
 // Vite marks optimized dep chunks as immutable, but their ?v= generation
 // changes on every dep re-optimization. Any cache between the tunnel and the
@@ -34,7 +35,7 @@ export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '');
 
 	return {
-		plugins: [tunnelNoStore(env.DEV_TUNNEL_HOST), sveltekit(), svelteTesting()],
+		plugins: [tunnelNoStore(env.DEV_TUNNEL_HOST), typegpu(), sveltekit(), svelteTesting()],
 		server: {
 			// The dev tunnel hostname is secret (this repo is public) — set
 			// DEV_TUNNEL_HOST in .env.local to expose the dev server through it
@@ -69,6 +70,8 @@ export default defineConfig(({ mode }) => {
 					// WebGL scene builders for /threed: they need a GPU context, so they are
 					// checked in a real browser. Their logic (primes, spiral) is in $lib/three.
 					'src/lib/components/three/scenes.ts',
+					// Same for the TypeGPU particle field: it needs a WebGPU device. Its seed data is tested.
+					'src/lib/typegpu/particleField.ts',
 					// Page route type files that just define load types
 					'src/routes/**/+page.ts',
 					// Hooks are tested implicitly through integration tests
