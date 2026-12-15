@@ -72,6 +72,8 @@ export default defineConfig(({ mode }) => {
 					'src/lib/components/three/scenes.ts',
 					// Same for the TypeGPU particle field: it needs a WebGPU device. Its seed data is tested.
 					'src/lib/typegpu/particleField.ts',
+					// Microphone, webcam and WebAudio glue: needs real devices. Its decisions are in audioAnalysis.ts, cameraField.ts and mediaErrors.ts.
+					'src/lib/typegpu/media.ts',
 					// Page route type files that just define load types
 					'src/routes/**/+page.ts',
 					// Hooks are tested implicitly through integration tests
