@@ -3,7 +3,7 @@
  * camera are read locally and nothing is recorded or sent anywhere.
  */
 
-export type AudioSourceKind = 'mic' | 'demo';
+export type AudioSourceKind = 'mic' | 'demo' | 'hands';
 
 export interface AudioSource {
 	kind: AudioSourceKind;
@@ -15,6 +15,8 @@ export interface AudioSource {
 }
 
 export interface CameraSource {
+	/** The live video, for the hand tracker. Not attached to the page. */
+	video: HTMLVideoElement;
 	/** Draw the latest video frame into a `cols * rows` grid, mirrored and cropped to that shape. */
 	sample(cols: number, rows: number): Uint8ClampedArray | null;
 	stop(): void;
@@ -180,6 +182,7 @@ export async function startCamera(): Promise<CameraSource> {
 	const scratch = document.createElement('canvas');
 	const g = scratch.getContext('2d', { willReadFrequently: true });
 	return {
+		video,
 		sample(cols, rows) {
 			if (!g || video.readyState < 2 || !video.videoWidth) return null;
 			if (scratch.width !== cols || scratch.height !== rows) {

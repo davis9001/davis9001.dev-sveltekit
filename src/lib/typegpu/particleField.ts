@@ -29,6 +29,25 @@ export interface CameraFrame {
 	data: Float32Array;
 }
 
+/** A hand that pulls the particles. x and y are -1..1, `strength` 0..1. */
+export interface HandPull {
+	x: number;
+	y: number;
+	strength: number;
+}
+
+/** Looks the page can ask for on top of the sound and the camera. */
+export interface FieldEffects {
+	/** 0..1, a burst: harder shock wave and brighter particles. Fades by itself on the page's side. */
+	boost: number;
+	/** The particles hold still. */
+	freeze: boolean;
+	/** Spin the colour wheel. */
+	hueSpin: boolean;
+	/** A performer is playing, so use the vivid palette. */
+	playing: boolean;
+}
+
 export interface ParticleField {
 	/** Where the particles are pulled to, in -1..1 on both axes. */
 	setTarget(x: number, y: number): void;
@@ -36,6 +55,9 @@ export interface ParticleField {
 	setDark(dark: boolean): void;
 	/** Sound features for this frame, or null when nothing is listening. */
 	setAudio(a: AudioFeatures | null): void;
+	/** Up to two hands that pull the particles. */
+	setHands(hands: HandPull[]): void;
+	setEffects(e: FieldEffects): void;
 	/** The latest camera field, or null when the camera is off. */
 	setCamera(frame: CameraFrame | null): void;
 	/** Put the particles back where they started. */
@@ -85,7 +107,13 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		rows: d.f32,
 		// Trails.
 		fade: d.f32,
-		gain: d.f32
+		gain: d.f32,
+		// Hands (x, y, strength) and effects.
+		handA: d.vec3f,
+		handB: d.vec3f,
+		boost: d.f32,
+		freeze: d.f32,
+		hueShift: d.f32
 	});
 
 	const particleBuffer = root.createBuffer(d.arrayOf(Particle, PARTICLE_COUNT)).$usage('storage');
@@ -137,7 +165,7 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		vy += (dirY * pull + dirX * side) * dt;
 
 		// Bass hit: a shock wave that pushes everything away from the focus.
-		const shock = params.$.beat * 11 * dt * inv;
+		const shock = std.max(params.$.beat, params.$.boost) * 11 * dt * inv;
 		vx -= dirX * shock * r2;
 		vy -= dirY * shock * r2;
 
@@ -146,6 +174,26 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		const jy = hash(idx * 1.37 + params.$.time * 43.1) - 0.5;
 		vx += jx * params.$.treble * 5 * dt;
 		vy += jy * params.$.treble * 5 * dt;
+
+		// Hands: each one is another attractor with its own swirl.
+		const ha = params.$.handA;
+		if (ha.z > 0) {
+			const hx = ha.x * params.$.aspect - p.pos.x;
+			const hy = ha.y - p.pos.y;
+			const hr2 = hx * hx + hy * hy + 0.02;
+			const hinv = 1 / std.sqrt(hr2);
+			vx += (hx * hinv * (2.6 / hr2) - hy * hinv * 1.1) * ha.z * dt;
+			vy += (hy * hinv * (2.6 / hr2) + hx * hinv * 1.1) * ha.z * dt;
+		}
+		const hb = params.$.handB;
+		if (hb.z > 0) {
+			const hx = hb.x * params.$.aspect - p.pos.x;
+			const hy = hb.y - p.pos.y;
+			const hr2 = hx * hx + hy * hy + 0.02;
+			const hinv = 1 / std.sqrt(hr2);
+			vx += (hx * hinv * (2.6 / hr2) - hy * hinv * 1.1) * hb.z * dt;
+			vy += (hy * hinv * (2.6 / hr2) + hx * hinv * 1.1) * hb.z * dt;
+		}
 
 		// Camera: climb the slope of presence, and slow down where there is something to sit on.
 		let settle = d.f32(0);
@@ -156,7 +204,7 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 			settle = cell.presence * params.$.cam;
 		}
 
-		const damp = 1 - (0.18 + settle * 3.2) * dt;
+		const damp = 1 - (0.18 + settle * 3.2 + params.$.freeze * 5) * dt;
 		vx *= damp;
 		vy *= damp;
 		let x = d.f32(p.pos.x + vx * dt);
@@ -221,14 +269,18 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 				const fastC = std.mix(d.vec3f(0.78, 0.1, 0.2), d.vec3f(1, 0.55, 0.2), dark);
 				const plain = std.mix(slowC, fastC, t);
 				// Vivid look: a cosine palette that the sound's brightness steers round the colour wheel.
-				const phase = params.$.hue + t * 0.22 + tint * 0.18;
+				const phase = params.$.hue + params.$.hueShift + t * 0.22 + tint * 0.18;
 				const angle = std.mul(6.28318, std.add(d.vec3f(phase), d.vec3f(0, 0.33, 0.67)));
 				const wheel = std.add(d.vec3f(0.5), std.mul(0.5, std.cos(angle)));
 				const vivid = std.mul(wheel, std.mix(0.78, 1, dark));
 				let rgb = std.mix(plain, vivid, params.$.vivid);
 				rgb = std.mix(rgb, std.mix(seen.xyz, rgb, 0.25), std.clamp(seen.w, 0, 1));
 				// Scaled by the frame time so the picture is as bright at 144 fps as at 30.
-				const alpha = soft * std.mix(0.3, 0.05, dark) * std.clamp(params.$.dt * 30, 0.05, 2);
+				const alpha =
+					soft *
+					std.mix(0.3, 0.05, dark) *
+					std.clamp(params.$.dt * 30, 0.05, 2) *
+					(1 + params.$.boost * 0.8);
 				return d.vec4f(std.mul(rgb, alpha), alpha);
 			},
 			primitive: { topology: 'triangle-strip' },
@@ -310,13 +362,20 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 	let vivid = 0;
 	let camStrength = 0;
 	let hue = 0.6;
+	let hands: HandPull[] = [];
+	let effects: FieldEffects = { boost: 0, freeze: false, hueSpin: false, playing: false };
+	let spin = 0;
+	let freezeAmount = 0;
 	const cellScratch = new Float32Array(MAX_CELLS * CELL_FLOATS);
 
+	const handVec = (h?: HandPull) => (h ? d.vec3f(h.x, h.y, h.strength) : d.vec3f(0, 0, 0));
 	const writeParams = (dt: number) => {
 		const k = controls.reactivity;
 		const a = audio;
 		const ease = 1 - Math.exp(-dt / 0.5);
-		vivid += ((a || camera ? 1 : 0) - vivid) * ease;
+		vivid += ((a || camera || effects.playing ? 1 : 0) - vivid) * ease;
+		freezeAmount += ((effects.freeze ? 1 : 0) - freezeAmount) * (1 - Math.exp(-dt / 0.15));
+		if (effects.hueSpin) spin += dt * 0.35;
 		camStrength += ((camera ? 1 : 0) - camStrength) * ease;
 		if (a) hue += (a.centroid * 0.9 + 0.55 - hue) * (1 - Math.exp(-dt / 0.35));
 		// Fade per frame from a half-life in seconds: after `trail` seconds a mark is half as bright.
@@ -340,7 +399,12 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 			cols: camera?.cols ?? 1,
 			rows: camera?.rows ?? 1,
 			fade,
-			gain: 1.6
+			gain: 1.6,
+			handA: handVec(hands[0]),
+			handB: handVec(hands[1]),
+			boost: effects.boost,
+			freeze: freezeAmount,
+			hueShift: spin
 		});
 	};
 
@@ -374,6 +438,12 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		},
 		setAudio(a) {
 			audio = a;
+		},
+		setHands(h) {
+			hands = h.slice(0, 2);
+		},
+		setEffects(e) {
+			effects = e;
 		},
 		setCamera(frame) {
 			camera = frame;

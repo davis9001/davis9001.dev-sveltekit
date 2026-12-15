@@ -1,0 +1,170 @@
+/**
+ * Hand input, before it becomes music: gesture names, mapping the camera image onto the screen,
+ * deciding which hand is which, and steadying the noisy per-frame guesses of the recogniser.
+ */
+
+/** The names MediaPipe's gesture recogniser reports. */
+export const GESTURES = [
+	'None',
+	'Closed_Fist',
+	'Open_Palm',
+	'Pointing_Up',
+	'Thumb_Down',
+	'Thumb_Up',
+	'Victory',
+	'ILoveYou'
+] as const;
+export type GestureName = (typeof GESTURES)[number];
+
+export function isGesture(name: string): name is GestureName {
+	return (GESTURES as readonly string[]).includes(name);
+}
+
+/** Plain words for the HUD. */
+export const GESTURE_LABEL: Record<GestureName, string> = {
+	None: 'no gesture',
+	Closed_Fist: 'fist',
+	Open_Palm: 'open palm',
+	Pointing_Up: 'pointing up',
+	Thumb_Down: 'thumb down',
+	Thumb_Up: 'thumb up',
+	Victory: 'victory',
+	ILoveYou: 'I love you'
+};
+
+/** One hand as the recogniser saw it in one frame. x and y are -1..1, y up, x already mirrored. */
+export interface RawHand {
+	gesture: GestureName;
+	score: number;
+	x: number;
+	y: number;
+}
+
+/** One hand after steadying. */
+export interface Hand {
+	gesture: GestureName;
+	x: number;
+	y: number;
+}
+
+export type Role = 'lead' | 'support';
+export interface Hands {
+	lead: Hand | null;
+	support: Hand | null;
+}
+
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+
+/**
+ * Maps a point of the camera image (u, v in 0..1, origin top left) to the field the particles live in:
+ * -1..1 on both axes, y up, mirrored so it moves like a mirror. The camera image is shown cropped to
+ * fill the canvas, so the crop is undone here. Points outside the crop land on the edge.
+ */
+export function videoToScreen(
+	u: number,
+	v: number,
+	videoAspect: number,
+	screenAspect: number
+): { x: number; y: number } {
+	const va = videoAspect > 0 ? videoAspect : 1;
+	const sa = screenAspect > 0 ? screenAspect : 1;
+	let fu = 1;
+	let fv = 1;
+	if (va > sa) fu = sa / va;
+	else fv = va / sa;
+	const uu = (u - (1 - fu) / 2) / fu;
+	const vv = (v - (1 - fv) / 2) / fv;
+	return { x: clamp((1 - uu) * 2 - 1, -1, 1), y: clamp(1 - vv * 2, -1, 1) };
+}
+
+/**
+ * The hand on the right of the screen leads (it plays the melody); a second hand on the left
+ * supports (volume, echo, key and tempo). A single hand always leads.
+ */
+export function assignRoles(raw: readonly RawHand[]): {
+	lead: RawHand | null;
+	support: RawHand | null;
+} {
+	if (raw.length === 0) return { lead: null, support: null };
+	const best = [...raw].sort((a, b) => b.score - a.score).slice(0, 2);
+	if (best.length === 1) return { lead: best[0], support: null };
+	const [left, right] = best[0].x <= best[1].x ? [best[0], best[1]] : [best[1], best[0]];
+	return { lead: right, support: left };
+}
+
+interface Slot {
+	gesture: GestureName;
+	candidate: GestureName;
+	count: number;
+	missing: number;
+	x: number;
+	y: number;
+}
+
+export interface StabilizerOptions {
+	/** Frames a new gesture must hold before it counts. */
+	confirmFrames?: number;
+	/** Frames a hand may vanish before it is gone. */
+	dropFrames?: number;
+	/** Recogniser confidence below this reads as "no gesture". */
+	minScore?: number;
+	/** 0..1, how much of the new position to take each frame. */
+	follow?: number;
+}
+
+/** Turns jumpy per-frame guesses into gestures that hold still long enough to act on. */
+export class HandStabilizer {
+	private slots: Record<Role, Slot | null> = { lead: null, support: null };
+	private readonly confirmFrames: number;
+	private readonly dropFrames: number;
+	private readonly minScore: number;
+	private readonly follow: number;
+
+	constructor(options: StabilizerOptions = {}) {
+		this.confirmFrames = Math.max(1, options.confirmFrames ?? 3);
+		this.dropFrames = Math.max(0, options.dropFrames ?? 5);
+		this.minScore = options.minScore ?? 0.5;
+		this.follow = clamp(options.follow ?? 0.55, 0.01, 1);
+	}
+
+	reset(): void {
+		this.slots = { lead: null, support: null };
+	}
+
+	update(raw: readonly RawHand[]): Hands {
+		const roles = assignRoles(raw);
+		return {
+			lead: this.step('lead', roles.lead),
+			support: this.step('support', roles.support)
+		};
+	}
+
+	private step(role: Role, seen: RawHand | null): Hand | null {
+		let slot = this.slots[role];
+		if (!seen) {
+			if (!slot) return null;
+			slot.missing++;
+			if (slot.missing > this.dropFrames) {
+				this.slots[role] = null;
+				return null;
+			}
+			return { gesture: slot.gesture, x: slot.x, y: slot.y };
+		}
+		const guess: GestureName = seen.score >= this.minScore ? seen.gesture : 'None';
+		if (!slot) {
+			slot = { gesture: 'None', candidate: guess, count: 1, missing: 0, x: seen.x, y: seen.y };
+			this.slots[role] = slot;
+		} else {
+			slot.missing = 0;
+			slot.x += (seen.x - slot.x) * this.follow;
+			slot.y += (seen.y - slot.y) * this.follow;
+			if (guess === slot.candidate) slot.count++;
+			else {
+				slot.candidate = guess;
+				slot.count = 1;
+			}
+		}
+		if (slot.count >= this.confirmFrames) slot.gesture = slot.candidate;
+		return { gesture: slot.gesture, x: slot.x, y: slot.y };
+	}
+}

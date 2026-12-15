@@ -74,6 +74,9 @@ export default defineConfig(({ mode }) => {
 					'src/lib/typegpu/particleField.ts',
 					// Microphone, webcam and WebAudio glue: needs real devices. Its decisions are in audioAnalysis.ts, cameraField.ts and mediaErrors.ts.
 					'src/lib/typegpu/media.ts',
+					// The synth (WebAudio) and the MediaPipe tracker need real devices. The rules they play are in performance.ts and gestures.ts.
+					'src/lib/typegpu/instrument.ts',
+					'src/lib/typegpu/handTracker.ts',
 					// Page route type files that just define load types
 					'src/routes/**/+page.ts',
 					// Hooks are tested implicitly through integration tests

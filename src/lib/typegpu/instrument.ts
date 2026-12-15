@@ -1,0 +1,294 @@
+/**
+ * The synth the hands play. `apply` takes the latest `PerformanceState` each frame and moves the
+ * sound toward it; `trigger` plays the one-off sounds for chord changes and combos. Everything goes
+ * through an analyser, so the particles hear exactly what the visitor hears.
+ */
+import type { AudioSource } from './media';
+import { midiToHz, type PerformanceEvent, type PerformanceState } from './performance';
+
+export interface Instrument extends AudioSource {
+	kind: 'hands';
+	apply(state: PerformanceState): void;
+	trigger(event: PerformanceEvent): void;
+}
+
+const ARP_PATTERN = [0, 1, 2, 1, 0, 2, 1, 2];
+
+export async function startInstrument(): Promise<Instrument> {
+	const Ctor =
+		window.AudioContext ??
+		(window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+	const ctx = new Ctor();
+	await ctx.resume();
+
+	// Output: bus -> master -> compressor -> analyser -> speakers.
+	const analyser = ctx.createAnalyser();
+	analyser.fftSize = 2048;
+	analyser.smoothingTimeConstant = 0.45;
+	analyser.minDecibels = -90;
+	analyser.maxDecibels = -20;
+	const compressor = ctx.createDynamicsCompressor();
+	compressor.threshold.value = -14;
+	compressor.ratio.value = 6;
+	const master = ctx.createGain();
+	master.gain.value = 0;
+	master.connect(compressor).connect(analyser).connect(ctx.destination);
+	const bus = ctx.createGain();
+	bus.connect(master);
+
+	// Echo: a delay that feeds itself.
+	const delay = ctx.createDelay(2);
+	delay.delayTime.value = 0.4;
+	const feedback = ctx.createGain();
+	feedback.gain.value = 0.3;
+	const echoWet = ctx.createGain();
+	echoWet.gain.value = 0;
+	bus.connect(delay);
+	delay.connect(feedback).connect(delay);
+	delay.connect(echoWet).connect(master);
+
+	// Reverb: decaying noise as the room.
+	const room = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 2.2), ctx.sampleRate);
+	for (let c = 0; c < 2; c++) {
+		const data = room.getChannelData(c);
+		for (let i = 0; i < data.length; i++)
+			data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 3);
+	}
+	const reverb = ctx.createConvolver();
+	reverb.buffer = room;
+	const reverbWet = ctx.createGain();
+	reverbWet.gain.value = 0.15;
+	bus.connect(reverb).connect(reverbWet).connect(master);
+
+	// Lead: two detuned oscillators through a resonant low-pass.
+	const leadFilter = ctx.createBiquadFilter();
+	leadFilter.type = 'lowpass';
+	leadFilter.Q.value = 5;
+	leadFilter.frequency.value = 1200;
+	const leadGain = ctx.createGain();
+	leadGain.gain.value = 0;
+	leadFilter.connect(leadGain).connect(bus);
+	const leadSaw = ctx.createOscillator();
+	leadSaw.type = 'sawtooth';
+	leadSaw.detune.value = -6;
+	const leadSquare = ctx.createOscillator();
+	leadSquare.type = 'square';
+	leadSquare.detune.value = 7;
+	const squareGain = ctx.createGain();
+	squareGain.gain.value = 0.5;
+	leadSaw.connect(leadFilter);
+	leadSquare.connect(squareGain).connect(leadFilter);
+	leadSaw.start();
+	leadSquare.start();
+
+	// Pad: the chord, always underneath while a hand is in view.
+	const padFilter = ctx.createBiquadFilter();
+	padFilter.type = 'lowpass';
+	padFilter.frequency.value = 900;
+	const padGain = ctx.createGain();
+	padGain.gain.value = 0;
+	padFilter.connect(padGain).connect(bus);
+	const padVoices = [0, 1, 2].map(() => {
+		const o = ctx.createOscillator();
+		o.type = 'sawtooth';
+		o.detune.value = (Math.random() - 0.5) * 12;
+		o.connect(padFilter);
+		o.start();
+		return o;
+	});
+
+	const noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+	const samples = noise.getChannelData(0);
+	for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+
+	const kick = (t: number, peak = 1) => {
+		const o = ctx.createOscillator();
+		const g = ctx.createGain();
+		o.frequency.setValueAtTime(150, t);
+		o.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+		g.gain.setValueAtTime(peak, t);
+		g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+		o.connect(g).connect(bus);
+		o.start(t);
+		o.stop(t + 0.36);
+	};
+	const hiss = (t: number, hz: number, type: BiquadFilterType, peak: number, len: number) => {
+		const src = ctx.createBufferSource();
+		src.buffer = noise;
+		const f = ctx.createBiquadFilter();
+		f.type = type;
+		f.frequency.value = hz;
+		const g = ctx.createGain();
+		g.gain.setValueAtTime(peak, t);
+		g.gain.exponentialRampToValueAtTime(0.001, t + len);
+		src.connect(f).connect(g).connect(bus);
+		src.start(t);
+		src.stop(t + len + 0.02);
+	};
+	const pluck = (
+		t: number,
+		midi: number,
+		len: number,
+		type: OscillatorType,
+		peak: number,
+		lp: number
+	) => {
+		const o = ctx.createOscillator();
+		o.type = type;
+		o.frequency.value = midiToHz(midi);
+		const f = ctx.createBiquadFilter();
+		f.type = 'lowpass';
+		f.frequency.setValueAtTime(lp, t);
+		f.frequency.exponentialRampToValueAtTime(Math.max(lp * 0.2, 90), t + len);
+		const g = ctx.createGain();
+		g.gain.setValueAtTime(peak, t);
+		g.gain.exponentialRampToValueAtTime(0.001, t + len);
+		o.connect(f).connect(g).connect(bus);
+		o.start(t);
+		o.stop(t + len + 0.02);
+	};
+	const sweep = (t: number, from: number, to: number, len: number, peak: number) => {
+		const o = ctx.createOscillator();
+		o.type = 'sawtooth';
+		o.frequency.setValueAtTime(from, t);
+		o.frequency.exponentialRampToValueAtTime(to, t + len);
+		const f = ctx.createBiquadFilter();
+		f.type = 'bandpass';
+		f.Q.value = 2;
+		f.frequency.setValueAtTime(from * 2, t);
+		f.frequency.exponentialRampToValueAtTime(to * 2, t + len);
+		const g = ctx.createGain();
+		g.gain.setValueAtTime(0.001, t);
+		g.gain.exponentialRampToValueAtTime(peak, t + len * 0.9);
+		g.gain.exponentialRampToValueAtTime(0.001, t + len);
+		o.connect(f).connect(g).connect(bus);
+		o.start(t);
+		o.stop(t + len + 0.02);
+	};
+
+	// The latest state, read by the step scheduler.
+	let cur: PerformanceState | null = null;
+
+	// Sixteenth-note scheduler for the drums and the arpeggio.
+	let step = 0;
+	let next = ctx.currentTime + 0.1;
+	const schedule = () => {
+		if (!cur) {
+			next = Math.max(next, ctx.currentTime + 0.05);
+			return;
+		}
+		const sixteenth = 60 / cur.bpm / 4;
+		while (next < ctx.currentTime + 0.15) {
+			const s = step % 16;
+			if (cur.drums) {
+				if (s % 4 === 0) kick(next);
+				if (s === 4 || s === 12) hiss(next, 1800, 'bandpass', 0.6, 0.16);
+				hiss(next, 8000, 'highpass', s % 2 === 0 ? 0.1 : 0.24, 0.05);
+				if (s % 4 === 0) pluck(next, cur.chord[0] - 12, sixteenth * 3, 'sine', 0.5, 400);
+			}
+			if (cur.arp && cur.active) {
+				const tone = cur.chord[ARP_PATTERN[step % ARP_PATTERN.length] % cur.chord.length];
+				pluck(
+					next,
+					tone + 24 + cur.octave * 12,
+					sixteenth * 2.2,
+					'triangle',
+					0.3,
+					1500 + cur.cutoff * 5000
+				);
+			}
+			next += sixteenth;
+			step++;
+		}
+	};
+	const timer = window.setInterval(schedule, 25);
+
+	const aim = (param: AudioParam, value: number, tau = 0.05) =>
+		param.setTargetAtTime(value, ctx.currentTime, tau);
+
+	return {
+		kind: 'hands',
+		sampleRate: ctx.sampleRate,
+		binCount: analyser.frequencyBinCount,
+		spectrum(into) {
+			analyser.getByteFrequencyData(into as Uint8Array<ArrayBuffer>);
+			return into;
+		},
+		apply(s) {
+			cur = s;
+			const now = ctx.currentTime;
+			aim(master.gain, s.active ? s.volume * 0.85 : 0, s.active ? 0.05 : 0.4);
+
+			// Melody. A fist or a freeze lets go of the note; the echo carries what is left.
+			const sounding = s.gate && !s.freeze;
+			aim(leadGain.gain, sounding ? 0.22 : 0, sounding ? 0.02 : 0.12);
+			leadSaw.frequency.setTargetAtTime(midiToHz(s.note), now, 0.035);
+			leadSquare.frequency.setTargetAtTime(midiToHz(s.note), now, 0.035);
+			const bright = 300 * Math.pow(2, (s.cutoff + s.boost * 0.5) * 5);
+			aim(leadFilter.frequency, Math.min(bright, 12000), 0.05);
+
+			// Pad: the chord an octave up, softer when frozen.
+			aim(padGain.gain, s.active ? (s.freeze ? 0.05 : 0.15) : 0, 0.3);
+			s.chord.forEach((m, i) =>
+				padVoices[i].frequency.setTargetAtTime(midiToHz(m + 12), now, 0.08)
+			);
+			aim(padFilter.frequency, s.freeze ? 350 : 700 + s.cutoff * 1400, 0.2);
+
+			// Echo and room. Freeze turns the echo into a loop that does not die; swell opens everything.
+			delay.delayTime.setTargetAtTime((60 / s.bpm) * 0.75, now, 0.1);
+			aim(
+				echoWet.gain,
+				Math.min(1, 0.05 + s.echo * 0.55 + s.swell * 0.4 + (s.freeze ? 0.4 : 0)),
+				0.1
+			);
+			aim(
+				feedback.gain,
+				s.freeze ? 0.95 : Math.min(0.82, 0.25 + s.echo * 0.4 + s.swell * 0.25),
+				0.1
+			);
+			aim(reverbWet.gain, 0.12 + s.swell * 0.7 + s.boost * 0.2, 0.15);
+		},
+		trigger(e) {
+			const t = ctx.currentTime + 0.01;
+			if (e.type === 'chord' && cur) {
+				cur.chord.forEach((m, i) => pluck(t + i * 0.02, m + 24, 0.7, 'triangle', 0.22, 3200));
+				return;
+			}
+			if (e.type !== 'combo') return;
+			switch (e.combo) {
+				case 'Drop':
+					kick(t, 1.2);
+					hiss(t, 3000, 'highpass', 0.7, 0.9);
+					break;
+				case 'Rise':
+					sweep(t, 180, 1800, 0.7, 0.5);
+					break;
+				case 'Prism':
+					for (let i = 0; i < 10 && cur; i++)
+						pluck(
+							t + i * 0.07,
+							cur.chord[i % 3] + 24 + Math.floor(i / 3) * 12,
+							0.45,
+							'triangle',
+							0.25,
+							4200
+						);
+					break;
+				case 'Hype':
+					kick(t, 1.2);
+					hiss(t, 2200, 'highpass', 0.6, 0.6);
+					cur?.chord.forEach((m) => pluck(t, m + 12, 0.5, 'sawtooth', 0.14, 3000));
+					break;
+				case 'Freeze':
+					hiss(t, 500, 'lowpass', 0.5, 0.5);
+					break;
+				default:
+					break;
+			}
+		},
+		stop() {
+			window.clearInterval(timer);
+			void ctx.close();
+		}
+	};
+}

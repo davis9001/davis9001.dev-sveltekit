@@ -29,3 +29,6 @@ playwright/.cache/
 *.swp
 *.swo
 *~
+
+# MediaPipe wasm, copied from node_modules by scripts/sync-mediapipe.cjs
+static/mediapipe/wasm/
