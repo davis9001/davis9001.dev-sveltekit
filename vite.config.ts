@@ -66,6 +66,9 @@ export default defineConfig(({ mode }) => {
 					// Svelte components contain UI logic that's hard to unit test branches
 					// These are tested via E2E tests for user interaction flows
 					'**/*.svelte',
+					// WebGL scene builders for /threed: they need a GPU context, so they are
+					// checked in a real browser. Their logic (primes, spiral) is in $lib/three.
+					'src/lib/components/three/scenes.ts',
 					// Page route type files that just define load types
 					'src/routes/**/+page.ts',
 					// Hooks are tested implicitly through integration tests

@@ -15,6 +15,7 @@ const SITE_URL = 'https://davis9001.dev';
 const staticRoutes = [
 	'/',
 	'/portfolio',
+	'/threed',
 	'/blog',
 	'/privacy',
 	'/terms',
