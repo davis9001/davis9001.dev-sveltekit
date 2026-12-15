@@ -734,7 +734,7 @@
 								alt="davis9001 logo"
 								class="w-5 h-5 sm:w-6 sm:h-6"
 							/>
-							<a href="/blog" class="text-secondary hover:text-foreground transition-colors">
+							<a href="/blog" class="blog-heading-link hover:text-foreground transition-colors">
 								Updates (Blog)
 							</a>
 						</h3>
@@ -752,7 +752,7 @@
 						</div>
 						{#if recentPosts.length >= 5}
 							<p class="text-left p-2">
-								<a href="/blog" class="text-secondary">See the rest &rarr;</a>
+								<a href="/blog" class="blog-heading-link">See the rest &rarr;</a>
 							</p>
 						{/if}
 					</div>
@@ -785,6 +785,12 @@
 <style>
 	.blog-link {
 		color: hsl(135, 80%, 18%);
+	}
+	.blog-heading-link {
+		color: hsl(30, 95%, 28%);
+	}
+	:global([data-theme='dark']) .blog-heading-link {
+		color: hsla(var(--secondary));
 	}
 	:global([data-theme='dark']) .blog-link {
 		color: hsla(var(--accent));
