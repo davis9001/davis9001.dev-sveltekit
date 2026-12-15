@@ -156,7 +156,7 @@
 	
 	<div class="relative w-full p-3 sm:p-6 bg-gradient-to-br from-primary/5 via-background/50 to-accent/5 dark:from-primary/10 dark:via-background/70 dark:to-accent/10 rounded-2xl backdrop-blur-sm border border-foreground/5 shadow-lg">
 		<div class="flex items-center justify-end mb-4">
-			<span class="text-xs opacity-60">Last {NUM_WEEKS} weeks</span>
+			<span class="text-xs opacity-70">Last {NUM_WEEKS} weeks</span>
 		</div>
 
 		{#if loading}
@@ -167,7 +167,7 @@
 						<div class="h-2 w-2 bg-green-500 rounded-full animate-bounce" style="animation-delay: 0.2s;"></div>
 						<div class="h-2 w-2 bg-green-500 rounded-full animate-bounce" style="animation-delay: 0.4s;"></div>
 					</div>
-					<span class="text-xs opacity-60">Loading activity...</span>
+					<span class="text-xs opacity-70">Loading activity...</span>
 				</div>
 			</div>
 		{:else if error}
@@ -183,7 +183,7 @@
 						
 						<!-- Day label -->
 						<div
-							class="flex items-center justify-center text-[10px] sm:text-xs font-medium pr-1 {isSaturday ? 'opacity-60 text-red-500' : isSunday ? 'opacity-60 text-blue-500' : 'opacity-50'}"
+							class="flex items-center justify-center text-[10px] sm:text-xs font-medium pr-1 {isSaturday ? 'day-sat' : isSunday ? 'day-sun' : 'opacity-70'}"
 							title={dayNames[dayIndex]}
 						>
 							{label}
@@ -210,7 +210,7 @@
 
 			<div class="flex items-center justify-between mt-6 pt-4 border-t border-foreground/5">
 				<div class="flex items-center gap-2 text-xs">
-					<span class="opacity-50">Less</span>
+					<span class="opacity-70">Less</span>
 					<div class="flex gap-0.5">
 						{#each [0, 1, 2, 3, 4] as level}
 							<div
@@ -219,15 +219,28 @@
 							></div>
 						{/each}
 					</div>
-					<span class="opacity-50">More</span>
+					<span class="opacity-70">More</span>
 				</div>
-				<div class="text-xs opacity-50">{activeDays} active days</div>
+				<div class="text-xs opacity-70">{activeDays} active days</div>
 			</div>
 		{/if}
 	</div>
 </div>
 
 <style>
+	.day-sat {
+		color: #b91c1c;
+	}
+	.day-sun {
+		color: #1d4ed8;
+	}
+	:global([data-theme='dark']) .day-sat {
+		color: #fca5a5;
+	}
+	:global([data-theme='dark']) .day-sun {
+		color: #93c5fd;
+	}
+
 	.activity-level-0 {
 		background: var(--activity-0-bg);
 		border: var(--activity-0-border);

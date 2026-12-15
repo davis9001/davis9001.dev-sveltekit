@@ -742,7 +742,7 @@
 							{#each recentPosts as post}
 								<div class="text-left p-2">
 									<a href="/blog/{post.slug}" class="blog-link">
-										<em class="opacity-50">
+										<em class="blog-date">
 											{formatBlogDate(post.publishedAt)}
 										</em>
 										- {post.title}
@@ -785,6 +785,9 @@
 <style>
 	.blog-link {
 		color: hsl(135, 80%, 18%);
+	}
+	.blog-date {
+		opacity: 0.8;
 	}
 	.blog-heading-link {
 		color: hsl(30, 95%, 28%);
@@ -834,7 +837,7 @@
 
 	.hero-subtitle {
 		font-style: italic;
-		color: hsla(var(--foreground), 0.65);
+		color: hsla(var(--foreground), 0.85);
 		font-size: 1rem;
 		margin-bottom: 1.25rem;
 		line-height: 1.4;
@@ -898,12 +901,19 @@
 	}
 
 	.hero-cta--shop {
-		color: hsla(var(--special));
+		color: hsl(0, 72%, 36%);
 		border-color: hsla(var(--special), 0.45);
 	}
 
+	:global([data-theme='dark']) .hero-cta--shop {
+		color: hsl(0, 100%, 82%);
+	}
+	:global([data-theme='dark']) .hero-cta--shop:hover {
+		color: hsl(0, 100%, 90%);
+	}
+
 	.hero-cta--shop:hover {
-		color: hsla(var(--special));
+		color: hsl(0, 72%, 30%);
 		border-color: hsla(var(--special), 0.8);
 		box-shadow: 0 8px 30px -8px hsla(var(--special), 0.4);
 	}
@@ -918,7 +928,7 @@
 		border-radius: 0.375rem;
 		background: hsla(var(--foreground), 0.06);
 		border: 1px solid hsla(var(--foreground), 0.1);
-		color: hsla(var(--foreground), 0.4);
+		color: hsla(var(--foreground), 0.95);
 		font-size: 0.7rem;
 		cursor: pointer;
 		transition: all 200ms ease;
@@ -926,7 +936,7 @@
 
 	.cmd-palette-hint:hover {
 		background: hsla(var(--foreground), 0.1);
-		color: hsla(var(--foreground), 0.6);
+		color: hsla(var(--foreground), 0.9);
 		border-color: hsla(var(--foreground), 0.18);
 	}
 
@@ -941,7 +951,7 @@
 
 	.cmd-palette-hint span {
 		font-size: 0.6rem;
-		opacity: 0.6;
+		opacity: 1;
 	}
 
 	/* ── Scroll Hint ── */

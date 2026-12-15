@@ -1,7 +1,7 @@
 /* CSS Variables for Theme System */
 :root {
 	/* Light theme colors - WCAG AA compliant */
-	--color-primary: #0066cc;
+	--color-primary: #0057b3;
 	/* Chart series (admin stats). Fixed categorical order; stepped per surface
 	   and validated for colorblind separation and contrast in NebulaKit.
 	   Re-validate before changing a value. */
@@ -9,7 +9,7 @@
 	--chart-users: #0f9488;
 	--chart-content: #9d174d;
 	--chart-usage: #b45309;
-	--color-primary-hover: #0052a3;
+	--color-primary-hover: #004a99;
 	--color-secondary: #6366f1;
 	--color-secondary-hover: #4f46e5;
 	--color-background: #ffffff;
@@ -813,6 +813,7 @@ from, to { opacity: 0; }
 .text-foreground\/70 { color: hsla(var(--foreground), 0.7); }
 .text-foreground\/90 { color: hsla(var(--foreground), 0.9); }
 .text-secondary { color: hsla(var(--secondary)); }
+:root:not([data-theme='dark']) .text-secondary { color: hsl(30, 95%, 28%); }
 .text-accent { color: hsla(var(--accent)); }
 .text-special { color: hsla(var(--special)); }
 .text-red-400 { color: rgb(248, 113, 113); }

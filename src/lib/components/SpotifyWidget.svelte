@@ -243,7 +243,7 @@
 			Spotify
 		</a>
 		{#if isRevalidating}
-			<span class="text-xs sm:text-sm font-medium text-foreground/60" aria-live="polite">
+			<span class="text-xs sm:text-sm font-medium text-foreground/70" aria-live="polite">
 				Refreshing...
 			</span>
 		{/if}
@@ -275,8 +275,8 @@
 						</span>
 					</div>
 					{#if currentlyPlaying.context}
-						<div class="text-xs text-foreground/50 flex items-center gap-1 truncate ml-2">
-							<span class="text-foreground/40">from {currentlyPlaying.context.type}</span>
+						<div class="text-xs text-foreground/70 flex items-center gap-1 truncate ml-2">
+							<span class="text-foreground/60">from {currentlyPlaying.context.type}</span>
 							{#if currentlyPlaying.context.url}
 								<a
 									href={currentlyPlaying.context.url}
@@ -384,7 +384,7 @@
 								</div>
 							</div>
 
-							<div class="flex-shrink-0 text-xs text-foreground/50 self-center">
+							<div class="flex-shrink-0 text-xs text-foreground/70 self-center">
 								{formatRelativeTime(item.playedAt)}
 							</div>
 						</div>
@@ -418,7 +418,7 @@
 								</a>
 							{:else}
 								<div class="flex-shrink-0 w-20 h-20 sm:w-24 sm:h-24 rounded shadow bg-foreground/10 flex items-center justify-center">
-									<svg class="w-8 h-8 text-foreground/40" fill="currentColor" viewBox="0 0 24 24">
+									<svg class="w-8 h-8 text-foreground/60" fill="currentColor" viewBox="0 0 24 24">
 										<path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z" />
 									</svg>
 								</div>
@@ -434,11 +434,11 @@
 									{playlist.name}
 								</a>
 								{#if playlist.description}
-									<p class="text-sm text-foreground/60 mt-2 line-clamp-2">
+									<p class="text-sm text-foreground/70 mt-2 line-clamp-2">
 										{playlist.description}
 									</p>
 								{/if}
-								<div class="text-sm text-foreground/50 mt-1">
+								<div class="text-sm text-foreground/70 mt-1">
 									{playlist.followers.toLocaleString()} saves &middot; {playlist.trackCount} songs, {Math.floor(totalHours)} hr {Math.round((totalHours % 1) * 60)} min
 								</div>
 							</div>
