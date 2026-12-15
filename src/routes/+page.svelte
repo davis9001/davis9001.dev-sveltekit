@@ -741,7 +741,7 @@
 						<div class="text-base sm:text-xl">
 							{#each recentPosts as post}
 								<div class="text-left p-2">
-									<a href="/blog/{post.slug}" class="text-accent">
+									<a href="/blog/{post.slug}" class="blog-link">
 										<em class="opacity-50">
 											{formatBlogDate(post.publishedAt)}
 										</em>
@@ -783,6 +783,13 @@
 </main>
 
 <style>
+	.blog-link {
+		color: hsl(135, 80%, 18%);
+	}
+	:global([data-theme='dark']) .blog-link {
+		color: hsla(var(--accent));
+	}
+
 	/* ── Hero Section ── */
 	.hero-section {
 		padding: 2rem 1rem 4rem;
