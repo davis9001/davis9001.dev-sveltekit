@@ -87,9 +87,9 @@ export async function createHandTracker(baseUrl: string): Promise<HandTracker> {
 						z: p.z * video.videoWidth
 					}))
 				);
-				// The recogniser calls the horns and the shaka "I love you". The shape tells them apart.
-				if (name === 'ILoveYou' && (shape?.extra === 'Rock' || shape?.extra === 'Call'))
-					name = 'None';
+				// The recogniser has no name for the horns and the shaka, and calls them "I love you" or a
+				// thumb up or down. The shape of the hand is the better witness for these two.
+				if (shape?.extra === 'Rock' || shape?.extra === 'Call') name = 'None';
 				const square = (k: number) => ({ x: mapped[k].x * screenAspect, y: mapped[k].y });
 				const wrist = square(0);
 				const knuckle = square(9);
