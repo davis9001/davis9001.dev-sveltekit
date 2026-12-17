@@ -391,7 +391,7 @@ describe('HandStabilizer: the shape of the hand', () => {
 	it('takes a letter, a number and a sign only after they hold for a few frames', () => {
 		const s = new HandStabilizer({ confirmFrames: 3 });
 		const first = s.update(seen(shape('V', 2, 'Rock'))).lead?.shape;
-		expect(first).toMatchObject({ letter: null, number: 0, count: 0, extra: null });
+		expect(first).toMatchObject({ letter: null, number: 0, extra: null });
 		s.update(seen(shape('V', 2, 'Rock')));
 		expect(s.update(seen(shape('V', 2, 'Rock'))).lead?.shape).toMatchObject({
 			letter: 'V',
@@ -399,6 +399,22 @@ describe('HandStabilizer: the shape of the hand', () => {
 			count: 2,
 			extra: 'Rock'
 		});
+	});
+
+	it('gives a new hand the fingers it shows at once, so it is not a fist for its first frames', () => {
+		const s = new HandStabilizer({ confirmFrames: 3 });
+		expect(s.update(seen(shape(null, 4))).lead?.shape?.count).toBe(4);
+		// After that, the count holds like the rest of the reading.
+		expect(s.update(seen(shape(null, 0))).lead?.shape?.count).toBe(4);
+		s.update(seen(shape(null, 0)));
+		expect(s.update(seen(shape(null, 0))).lead?.shape?.count).toBe(0);
+	});
+
+	it('starts a hand that could not be read at no fingers, until it can be', () => {
+		const s = new HandStabilizer({ confirmFrames: 2 });
+		expect(s.update(seen(null)).lead?.shape).toBeNull();
+		expect(s.update(seen(shape(null, 3))).lead?.shape?.count).toBe(0);
+		expect(s.update(seen(shape(null, 3))).lead?.shape?.count).toBe(3);
 	});
 
 	it('holds each part of the reading on its own', () => {

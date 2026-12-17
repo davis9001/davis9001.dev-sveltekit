@@ -1,9 +1,12 @@
 # /typegpu
 
 From 50,000 to 1,000,000 particles on the GPU, written in TypeScript with TypeGPU. It is an instrument:
-play it with hand gestures in front of the webcam, or with touch, a mouse or the keyboard. It reads
-the numbers you show on your fingers and the ASL fingerspelling alphabet, and the particles write
-them. It also reacts to the microphone and the webcam. All opt-in.
+the music runs by itself, and your hands shape it in front of the webcam, or touch, a mouse or the
+keyboard do. It reads your fingers, your gestures and the ASL fingerspelling alphabet at the same
+time, and the particles write the letters. It also reacts to the microphone and the webcam. All opt-in.
+
+The page puts the field first: a short title, the field with one Play button, then how to play. The
+microphone, the camera picture, the demo beat and the sliders are in one closed section under that.
 
 ## Files
 
@@ -14,16 +17,15 @@ them. It also reacts to the microphone and the webcam. All opt-in.
 - `src/lib/typegpu/cameraField.ts`: webcam frame to a grid of colour, presence (motion plus edges) and slope.
 - `src/lib/typegpu/media.ts`: `getUserMedia`, WebAudio and the demo beat. Excluded from coverage.
 - `src/lib/typegpu/gestures.ts`: gesture names, camera-to-screen mapping, which hand is the first and which the second (`keepRoles`), `pinchGap`, and the stabiliser that turns jumpy per-frame guesses into gestures (and pinches) that hold.
-- `src/lib/typegpu/virtualHands.ts`: hands made from pointers and keys. It produces the same `Hands` as the camera tracker, so the rules do not know the difference. The keys of the band are handed over as commands for `Performance.press`.
-- `src/lib/typegpu/performance.ts`: the rules of the instrument (no audio, no camera): hands in, musical state and events out. Two voices, scales, chords, lanes, edge-triggered actions and the combos.
+- `src/lib/typegpu/virtualHands.ts`: hands made from pointers and keys. It produces the same `Hands` as the camera tracker, so the rules do not know the difference. Typed letters are handed over as commands for `Performance.type`.
+- `src/lib/typegpu/performance.ts`: the rules of the instrument (no audio, no camera): hands in, musical state and events out. The harmony that moves on by itself, two voices, fingers, signs and letters.
 - `src/lib/typegpu/handshape.ts`: reads the shape of a hand from its 21 landmarks: which fingers are up, the number, the ASL letter, and signs such as the horns and the Vulcan salute.
 - `src/lib/typegpu/letterModel.ts`: the weights of the letter model. Made by `scripts/typegpu/fit-letters.ts`; do not edit it by hand.
 - `src/lib/typegpu/motionSigns.ts`: J and Z, the two letters that are movements, read from the path of a fingertip.
 - `src/lib/typegpu/glyphs.ts`: a stroke font (digits and capitals) cut into equal pieces for the particles to write.
 - `src/lib/typegpu/testing/hand.ts`: a made-up hand for the tests. Excluded from coverage.
-- `src/lib/typegpu/looper.ts`: the two-bar loop, as a state machine stepped once per sixteenth note.
 - `src/lib/typegpu/handTracker.ts`: MediaPipe gesture recogniser (wasm + model served from `static/mediapipe`). Excluded from coverage.
-- `src/lib/typegpu/instrument.ts`: the WebAudio synth that plays a `PerformanceState`: a voice for each hand, pad, arpeggio, drums and bass, bell, clap, loop playback, echo, reverb. Excluded from coverage.
+- `src/lib/typegpu/instrument.ts`: the WebAudio synth that plays a `PerformanceState`: a voice for each hand, pad, runs of notes, drums and bass that fill up with `energy`, bell, clap, echo, reverb. Excluded from coverage.
 - `src/lib/typegpu/recorder.ts`: canvas plus the page's sound to a video file with `MediaRecorder`. Excluded from coverage.
 - `src/lib/typegpu/color.ts`: reads a CSS `rgb()` string, for the backdrop of a recording.
 - `src/lib/typegpu/mediaErrors.ts`: permission errors turned into plain sentences.
@@ -67,93 +69,94 @@ that stuttered.
 
 ## The instrument
 
-Two hands are two voices. The first hand (`lead` in the code) is the first one to come into view, and
-the second hand (`support`) is the one that joins it. The second plays an octave lower. A hand keeps
-its role for as long as it stays in view, on either side and when the other hand leaves
+The page has one button, Play. The music then runs by itself, and the hands shape it. There are no
+modes and no switches that a gesture turns on and leaves on: **what the hands show now is what you
+hear now.** Fingers, gestures and letters are all read at the same time, so any of them can go with
+any other.
+
+**The music moves on by itself** (`harmonyAt(bar)`). The tempo is 110 bpm. A chord lasts two bars and
+the four chords of the scale go round (Am F C G in the minor scales, A E F#m D in the major ones).
+After eight chords the scale changes: minor pentatonic, Dorian, major pentatonic, Lydian, all in A,
+and then round again. So no gesture can put the music in a bad place.
+
+**Two hands are two voices.** The first hand (`lead` in the code) is the first one to come into view,
+and the second hand (`support`) is the one that joins it. The second plays an octave lower. A hand
+keeps its role for as long as it stays in view, on either side and when the other hand leaves
 (`keepRoles`). Two hands that come into view in the same frame are told apart by their side: the one
 on the right of the screen is the first. Each hand has its colour on the stage and in the particles:
 warm for the first, cool for the second.
 
-One grammar covers all of it: **one hand changes its own voice, and both hands in the same gesture
-change the whole band.**
+**A hand.** Left / right is the pitch, snapped to the scale over two octaves. Up / down is the
+brightness. The stage shows the note of each column, and each hand lights its own column. The sound of
+a voice comes from where its hand is across the screen. The fingers that are up (`fingersOf`) decide
+how the voice plays:
 
-| Gesture                                   | One hand                                                     | Both hands together                                         |
-| ----------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------- |
-| open palm                                 | sing: left / right is the pitch, up / down is the brightness | **Swell**: the wider apart, the more room                   |
-| fist                                      | silence                                                      | **Freeze**: the echo loops and the particles hold still     |
-| pointing up                               | arpeggiate the current chord                                 | loop: record two bars from the next bar; again to clear     |
-| victory                                   | next chord (Am F C G in minor scales, A E F#m D in major)    | next scale (minor / major pentatonic, Dorian, Lydian; in A) |
-| thumb up / down                           | that hand's octave up / down                                 | tempo +10 / -10 bpm (70 to 160)                             |
-| I love you                                | drums on / off                                               | **Hype**                                                    |
-| pinch (thumb to index, middle finger out) | pluck one note                                               | (clap the hands for a clap)                                 |
+| Fingers up | The voice                                                                      |
+| ---------- | ------------------------------------------------------------------------------ |
+| 4 or 5     | sings one held note                                                            |
+| 1, 2 or 3  | plays a run of notes up from the hand's note and back, faster with each finger |
+| 0 (a fist) | rests                                                                          |
 
-- The pitch snaps to the scale over two octaves. The stage shows the note of each column, and each
-  hand lights its own column.
-- With both hands in view, a victory, a thumb or an I-love-you on one hand waits 0.25 s
-  (`JOIN_SECONDS`) for the other hand to join it. So both hands together change the band and do not
-  also change the voice of the hand that got there first. With one hand in view there is no wait.
+A hand whose fingers the page cannot count is taken as open, so a hand in view always makes a sound
+unless it is a fist.
+
+**All the fingers together are the band.** `energy` follows the number of fingers that are up on both
+hands, out of ten. It rises in about a second and falls more slowly. The synth adds parts as it goes
+up: a long bass note, then the kick, a moving bass line, hats, the snare, and at the top an open hat.
+With no hand in view the band thins out to the pad and the long bass note, and the chords go on.
+
+**Two hands.**
+
 - The space between the hands is the echo: close together is dry, far apart rings on. A thread on the
-  stage joins the hands, and it lights up and names the change when both hold the same gesture.
+  stage joins the hands and shows the number of fingers that are up.
+- Both hands open and far apart is a swell: more room.
 - A clap is the hands coming from 0.7 apart to within 0.35 (in screen units) in less than 0.45 s.
-- The sound of a voice comes from where its hand is across the screen.
+- Both fists, held for 0.2 s, is **Freeze**, for as long as they are held: the echo holds what it has, the band stops
+  and the particles hold still. Both hands open within 0.8 s after it is the **Drop**.
+- A victory sign on both hands is **Prism**: the colours spin and the picture is a kaleidoscope for 4 s.
 
-Combos in a row, on one hand: **Drop** (fist, then open palm), **Rise** (thumb up twice within
-1.2 s), **Prism** (point, victory, open palm within 3 s; the colours spin and the picture is a
-kaleidoscope for 4 s).
+**Signs, on either hand.** Each acts while it is held or once when it is made. None changes a setting.
 
-Under the field, the band has buttons for the same changes (chord, scale, drums, loop, slower,
-faster), because a touch screen has no gestures. They and the keys of the band go through
-`Performance.press`, so they work in every mode.
-
-Without a camera ("Play with touch or keys"), `VirtualHands` makes the same hands:
-
-|                            |                                                                |
-| -------------------------- | -------------------------------------------------------------- |
-| press and drag             | the first hand, open palm. A second finger is the second voice |
-| `Z` hold / `A` hold        | sing / arpeggio (the arrow keys move the note)                 |
-| `←` `→` / `↑` `↓`          | one note down or up / octave                                   |
-| `X` / `V`                  | pluck / clap                                                   |
-| `C` `S` `D`                | chord, scale, drums                                            |
-| `[` `]` / `L`              | tempo / loop                                                   |
-| `Space` `P` `H` / `F` hold | Drop, Prism, Hype / Freeze                                     |
-
-A tapped key holds its gesture for 0.1 s and at least two frames, so the rules see it at any frame rate.
-Hype and Freeze show their gesture on both hands: the second hand is put beside the first, at the
-distance where the echo does not change. The keys only act while this mode is on and the field has the
-keyboard.
-
-More signs in the gestures mode, read by `handshape.ts` and not by MediaPipe's recogniser:
-
-| Sign (either hand)                        |                                                                     |
+| Sign                                      |                                                                     |
 | ----------------------------------------- | ------------------------------------------------------------------- |
-| horns (index and little finger, thumb in) | drive on / off: the voices through a soft clipper                   |
-| shaka (thumb and little finger)           | swing on / off: every second sixteenth comes late                   |
+| thumb up / down                           | that voice an octave up / down, while held                          |
+| pinch (thumb to index, middle finger out) | pluck one note                                                      |
+| I love you                                | **Hype**: a rise and a hit                                          |
+| horns (index and little finger, thumb in) | drive, while held: the voices through a soft clipper                |
+| shaka (thumb and little finger)           | swing, while held: every second sixteenth comes late                |
 | Vulcan salute                             | **Warp**: the flow runs wild and the colours race for three seconds |
 
-### Numbers and letters
+The thumb, the pinch and I-love-you come from MediaPipe's recogniser. `handshape.ts` reads the others.
 
-The page has three modes, `Performance.setMode`: `gestures` (all of the above), `numbers` and `letters`.
-The music (scale, chord, tempo, drums) stays as it is when the mode changes.
+**Letters.** Either hand spells in the ASL alphabet, or both at once, while everything above goes on.
+A letter that holds for 0.5 s is written at the top of the stage, rings its own note (A is the root,
+and the alphabet goes round the columns of the scale; the second hand an octave lower) and the
+particles write it beside that hand. J and Z are movements: the little finger draws a hook, the index
+finger draws the letter. A hand with all five fingers up, held, is a space. To write the same letter
+twice, let go of it for a moment. Two fists are the Freeze and write nothing. The word goes away 12 s
+after its last letter.
 
-**Numbers.** The raised fingers of one hand or both, thumb included, are a number from 0 to 10. A number
-that holds for 0.12 s plays that step of the scale (1 is the root) and the particles write it. Zero is
-silence. One hand also reads the ASL 7, 8 and 9 (thumb on the ring, middle or index fingertip, the other
-three fingers up). Three fingers with the thumb on the little finger is the ASL 6, but most people
-show three that way, so it reads as 3. Two hands add up, and the particles write the sum between
-them; one hand writes its number beside itself. All gestures rest in this mode. Keys: `1` to `9`, and
-`0` for ten. A press on the field picks the number by its place across.
+**Without a camera**, or before the camera sees a hand, `VirtualHands` makes the same hands from
+pointers and keys. The page uses the camera's hands whenever it sees one, and these otherwise.
 
-**Letters.** Either hand spells in the ASL alphabet, or both at once. A letter that holds for 0.3 s is
-written on the stage, plays its own note (A is the root, and the alphabet goes round the columns of
-the scale; the second hand an octave lower) and the particles write it beside that hand. J and Z are
-movements: the little finger draws a hook, the index finger draws the letter. One open hand is a
-space, and both hands open wipe the word. To write the same letter twice, let go of it for a moment. A
-hand held low, under the dotted line on the stage (`REST_LINE`), rests: it is not read, so a hand
-that hangs at your side writes nothing. All gestures rest in this mode. Keys: the letters, `Space`,
-`Backspace` to take one letter off, and `Esc` to clear. A press on the field picks the letter by its
-place across, and a second finger spells a second letter.
+|                  |                                                                         |
+| ---------------- | ----------------------------------------------------------------------- |
+| press and drag   | an open hand. A second finger is the second hand                        |
+| mouse over       | a fist: it shows where the hand is and makes no sound                   |
+| `1` to `5`, held | that many fingers up                                                    |
+| `6` to `9`, `0`  | the second hand comes in beside the first: six to ten fingers           |
+| `←` `→`          | move the hand one column                                                |
+| `↑` `↓`, held    | thumb up / down                                                         |
+| `Enter`, held    | both fists (Freeze). Let go for the Drop                                |
+| letters, `Space` | written at once, with the note of the letter. `Backspace` takes one off |
 
-**How a hand is read.** `handshape.ts` takes MediaPipe's image landmarks in square units (x and z times
+A hand that a key brings in is put beside the first at the distance where the echo does not change.
+When `Enter` is let go, both hands are open for 0.1 s and at least two reads, so the rules see the
+Drop at any frame rate. The keys act only while the instrument is on and the field has the keyboard.
+
+### How a hand is read
+
+`handshape.ts` takes MediaPipe's image landmarks in square units (x and z times
 the video width, y times its height). It measures everything against the palm and ignores left and
 right, so the size of the hand and which hand it is do not matter.
 
@@ -165,7 +168,7 @@ right, so the size of the hand and which hand it is do not matter.
   fingers, and which way the hand, the index finger and the palm point in the picture. G and Q, K and P,
   H and U are the same shape turned another way, which is why the direction is in.
 - A letter is given only when the model puts at least half of its belief in it. The stabiliser then
-  holds letter, number and sign each for three frames, and the rules add the hold times above.
+  holds letter, number and sign each for three frames, and the rules add the hold time above.
 
 **The letter model.** `scripts/typegpu/fit-letters.ts` fits it from labelled hand landmarks and writes
 `letterModel.ts`. The shipped model was fitted on 902 hands from a public set of ASL alphabet
@@ -181,11 +184,11 @@ word to draw into 32 pieces of about equal length. The engine has three places t
 (`setGlyphs`): one for each hand and one for both. One particle in four is for the writing, shared
 between the three places, and each springs to its own place on its own piece while that place has
 something to write. The page decides where (`placeMarks`): a letter over its hand, or under it when
-the hand is high, and the sum of two hands between them.
+the hand is high, and a typed letter in the middle.
 
 Hands also pull the particles directly. The synth feeds the same analyser as the microphone, so the
 particles react to what it plays. The kick drum ducks the melody, the chord and the bass for a moment
-(sidechain). The drums and the loop play on when no hand is in view. To change a rule, change
+(sidechain). To change a rule, change
 `performance.ts` and its tests; the page and the synth only read its state.
 
 The tracker needs `static/mediapipe/wasm`, which `scripts/sync-mediapipe.cjs` copies from `node_modules`

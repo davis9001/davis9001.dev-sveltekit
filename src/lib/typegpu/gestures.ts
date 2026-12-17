@@ -276,7 +276,8 @@ export class HandStabilizer {
 				pinch: false,
 				letter: new Steady<string | null>(null, this.confirmFrames),
 				number: new Steady(0, this.confirmFrames),
-				fingers: new Steady(0, this.confirmFrames),
+				// A new hand starts with the fingers it shows. Zero is a fist, and a fist means something.
+				fingers: new Steady(seen.shape?.count ?? 0, this.confirmFrames),
 				extra: new Steady<Extra | null>(null, this.confirmFrames),
 				shape: null
 			};

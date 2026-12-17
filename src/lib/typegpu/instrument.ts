@@ -1,21 +1,22 @@
 /**
- * The synth the hands play. `apply` takes the latest `PerformanceState` each frame and moves the
- * sound toward it; `trigger` plays the one-off sounds for chord changes and combos. Everything goes
+ * The synth the hands play. The music runs by itself: a chord that moves on with the bars, a bass
+ * and drums that grow with the `energy` of the state. `apply` takes the latest `PerformanceState`
+ * each frame and moves the sound toward it; `trigger` plays the one-off sounds. Everything goes
  * through an analyser, so the particles hear exactly what the visitor hears.
  */
 import type { AudioSource } from './media';
-import { Looper, type LoopState } from './looper';
-import { midiToHz, type PerformanceEvent, type PerformanceState } from './performance';
+import { harmonyAt, midiToHz, type PerformanceEvent, type PerformanceState } from './performance';
 
 export interface Instrument extends AudioSource {
 	kind: 'hands';
 	apply(state: PerformanceState): void;
 	trigger(event: PerformanceEvent): void;
-	/** Where the two-bar loop is: off, waiting for the bar, recording (with progress 0..1) or playing. */
-	readonly loop: { state: LoopState; progress: number };
+	/** The bar the music is in, counted from 0. Give it to `Performance.update`. */
+	readonly bar: number;
 }
 
-const ARP_PATTERN = [0, 1, 2, 1, 0, 2, 1, 2];
+/** How many sixteenths apart the notes of a run are, by its rate: 1, 2 or 3. */
+const RUN_STRIDE = [0, 4, 2, 1];
 /** The bass under the drums, one entry per sixteenth: semitones above the chord's root, or null. */
 const BASS_PATTERN = [0, null, null, 0, null, null, 12, null, 0, null, 7, null, null, 0, null, 12];
 
@@ -248,11 +249,8 @@ export async function startInstrument(): Promise<Instrument> {
 
 	// The latest state, read by the step scheduler.
 	let cur: PerformanceState | null = null;
-	const looper = new Looper();
-	// Notes struck since the last step, for the looper to write down.
-	let struck: number[] = [];
 
-	// Sixteenth-note scheduler for the drums and the arpeggio.
+	// Sixteenth-note scheduler for the drums, the bass and the runs of notes.
 	let step = 0;
 	let next = ctx.currentTime + 0.1;
 	const schedule = () => {
@@ -263,41 +261,41 @@ export async function startInstrument(): Promise<Instrument> {
 		const sixteenth = 60 / cur.bpm / 4;
 		while (next < ctx.currentTime + 0.15) {
 			const s = step % 16;
+			const energy = cur.freeze ? 0 : cur.energy;
+			// The chord of this bar, from the same rule the state uses, so a note scheduled ahead of
+			// the bar line is already in the new chord.
+			const chord = harmonyAt(Math.floor(step / 16)).notes;
 			// Swing: every second sixteenth comes late. `next` stays on the straight grid.
 			const at = next + (cur.swing && s % 2 === 1 ? sixteenth * 0.34 : 0);
-			if (cur.drums) {
-				if (s % 4 === 0) kick(at);
-				if (s === 4 || s === 12) hiss(at, 1800, 'bandpass', 0.6, 0.16);
-				hiss(at, 8000, 'highpass', s % 2 === 0 ? 0.1 : 0.24, 0.05);
-				const semis = BASS_PATTERN[s];
-				if (semis !== null)
-					pluck(at, cur.chord[0] - 12 + semis, sixteenth * 2.4, 'sawtooth', 0.42, 520);
-			}
+			// The band comes in a part at a time as more fingers go up.
+			if (energy > 0.12 && s % 4 === 0) kick(at, 0.55 + energy * 0.5);
+			if (energy > 0.3) hiss(at, 8000, 'highpass', (s % 2 === 0 ? 0.08 : 0.2) * energy, 0.05);
+			if (energy > 0.55 && (s === 4 || s === 12)) hiss(at, 1800, 'bandpass', 0.55 * energy, 0.16);
+			if (energy > 0.8 && s % 4 === 2) hiss(at, 6000, 'highpass', 0.14, 0.18);
+			const semis = BASS_PATTERN[s];
+			if (energy > 0.2 && semis !== null)
+				pluck(at, chord[0] - 12 + semis, sixteenth * 2.4, 'sawtooth', 0.26 + energy * 0.18, 520);
+			// With the band quiet, one long low note marks each bar, and the chord rings when it changes.
+			else if (energy <= 0.2 && s === 0 && !cur.freeze)
+				pluck(at, chord[0] - 12, sixteenth * 12, 'triangle', 0.3, 400);
+			if (step % 32 === 0 && !cur.freeze)
+				chord.forEach((m, i) => pluck(at + i * 0.03, m + 24, 1.4, 'triangle', 0.12, 2600));
 			for (const role of ROLES) {
 				const voice = cur.voices[role];
-				if (!voice.arp) continue;
-				const tone =
-					cur.chord[ARP_PATTERN[step % ARP_PATTERN.length] % cur.chord.length] +
-					(role === 'lead' ? 24 : 12) +
-					voice.octave * 12;
+				const stride = RUN_STRIDE[voice.arp];
+				if (!stride || step % stride !== 0 || cur.freeze) continue;
+				const tone = voice.run[Math.floor(step / stride) % voice.run.length];
 				const side = Math.max(-0.7, Math.min(0.7, voice.x * 0.7));
 				pluck(
 					at,
 					tone,
-					sixteenth * 2.2,
+					sixteenth * stride * 1.6,
 					'triangle',
 					0.3,
 					1500 + voice.cutoff * 5000,
 					step % 2 === 0 ? side : side * 0.5
 				);
-				struck.push(tone);
 			}
-			// The loop: write down what the hands play, or play back what it wrote.
-			const singing = cur.freeze ? undefined : ROLES.find((role) => cur?.voices[role].gate);
-			const live = singing ? cur.voices[singing].note : null;
-			for (const note of looper.step(step, live, struck))
-				pluck(at, note, sixteenth * 3.2, 'square', 0.13, 2600, -0.3);
-			struck = [];
 			next += sixteenth;
 			step++;
 		}
@@ -318,9 +316,8 @@ export async function startInstrument(): Promise<Instrument> {
 		apply(s) {
 			cur = s;
 			const now = ctx.currentTime;
-			// With no hand in view the drums and the loop play on, so a groove can be left running.
-			const alive = s.active || s.drums || looper.state === 'playing';
-			aim(master.gain, alive ? s.volume * 0.85 : 0, alive ? 0.05 : 0.4);
+			// The music plays for as long as the instrument is on, with or without a hand in view.
+			aim(master.gain, s.volume * 0.85, 0.2);
 
 			// The two voices. A fist or a freeze lets go of the note; the echo carries what is left.
 			for (const role of ROLES) {
@@ -337,7 +334,7 @@ export async function startInstrument(): Promise<Instrument> {
 			aim(driveGain.gain, s.drive ? 0.5 : 0, 0.05);
 
 			// Pad: the chord an octave up, softer when frozen.
-			aim(padGain.gain, s.active ? (s.freeze ? 0.05 : 0.15) : 0, 0.3);
+			aim(padGain.gain, s.freeze ? 0.05 : s.active ? 0.15 : 0.11, 0.3);
 			s.chord.forEach((m, i) =>
 				padVoices[i].frequency.setTargetAtTime(midiToHz(m + 12), now, 0.08)
 			);
@@ -361,33 +358,21 @@ export async function startInstrument(): Promise<Instrument> {
 			);
 			aim(reverbWet.gain, 0.12 + s.swell * 0.7 + s.boost * 0.2, 0.15);
 		},
-		get loop() {
-			return { state: looper.state, progress: looper.progress };
+		get bar() {
+			return Math.floor(step / 16);
 		},
 		stream() {
 			return tap.stream;
 		},
 		trigger(e) {
 			const t = ctx.currentTime + 0.01;
-			if (
-				(e.type === 'pluck' || e.type === 'number' || e.type === 'letter') &&
-				e.note !== undefined
-			) {
+			if ((e.type === 'pluck' || e.type === 'letter') && e.note !== undefined) {
 				// Each hand's notes come from its own side.
 				bell(t, e.note, 0.5, e.role === 'support' ? -0.45 : e.role === 'lead' ? 0.45 : 0);
-				struck.push(e.note);
 				return;
 			}
 			if (e.type === 'clap') {
 				clap(t);
-				return;
-			}
-			if (e.type === 'loop') {
-				looper.toggle();
-				return;
-			}
-			if (e.type === 'chord' && cur) {
-				cur.chord.forEach((m, i) => pluck(t + i * 0.02, m + 24, 0.7, 'triangle', 0.22, 3200));
 				return;
 			}
 			if (e.type !== 'combo') return;
@@ -395,9 +380,6 @@ export async function startInstrument(): Promise<Instrument> {
 				case 'Drop':
 					kick(t, 1.2);
 					hiss(t, 3000, 'highpass', 0.7, 0.9);
-					break;
-				case 'Rise':
-					sweep(t, 180, 1800, 0.7, 0.5);
 					break;
 				case 'Prism':
 					for (let i = 0; i < 10 && cur; i++)
