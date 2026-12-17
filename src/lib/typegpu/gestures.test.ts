@@ -3,8 +3,11 @@ import fc from 'fast-check';
 import {
 	GESTURES,
 	HandStabilizer,
+	PINCH_OFF,
+	PINCH_ON,
 	assignRoles,
 	isGesture,
+	pinchGap,
 	videoToScreen,
 	type RawHand
 } from './gestures';
@@ -163,5 +166,97 @@ describe('HandStabilizer', () => {
 	it('uses safe defaults for odd options', () => {
 		const s = new HandStabilizer({ confirmFrames: 0, follow: 5 });
 		expect(s.update([raw('Open_Palm', 0.2)]).lead?.gesture).toBe('Open_Palm');
+	});
+});
+
+/**
+ * A hand of 21 points, wrist at the origin and the palm 100 units long. `gap` is the distance from
+ * thumb tip to index tip; `middle` is how far the middle fingertip is from the wrist.
+ */
+function landmarks(gap: number, middle = 190, scale = 1, dx = 0, dy = 0) {
+	const points = Array.from({ length: 21 }, () => ({ x: 0, y: 0 }));
+	points[9] = { x: 0, y: -100 };
+	points[12] = { x: 0, y: -middle };
+	points[8] = { x: -30, y: -120 };
+	points[4] = { x: -30 + gap, y: -120 };
+	return points.map((p) => ({ x: p.x * scale + dx, y: p.y * scale + dy }));
+}
+
+describe('pinchGap', () => {
+	it('is the thumb-to-index distance as a share of the palm', () => {
+		expect(pinchGap(landmarks(50))).toBeCloseTo(0.5, 6);
+		expect(pinchGap(landmarks(0))).toBe(0);
+	});
+
+	it('cannot measure a hand with points missing or with no size', () => {
+		expect(pinchGap([])).toBeNull();
+		expect(pinchGap(landmarks(10).slice(0, 20))).toBeNull();
+		expect(pinchGap(Array.from({ length: 21 }, () => ({ x: 3, y: 3 })))).toBeNull();
+	});
+
+	it('does not call a fist a pinch: the middle finger must be out', () => {
+		expect(pinchGap(landmarks(5, 90))).toBeNull();
+		expect(pinchGap(landmarks(5, 129))).toBeNull();
+		expect(pinchGap(landmarks(5, 131))).not.toBeNull();
+	});
+
+	it('does not depend on how big the hand is or where it is', () => {
+		fc.assert(
+			fc.property(
+				fc.double({ min: 0, max: 150, noNaN: true }),
+				fc.double({ min: 0.05, max: 20, noNaN: true }),
+				fc.double({ min: -500, max: 500, noNaN: true }),
+				fc.double({ min: -500, max: 500, noNaN: true }),
+				(gap, scale, dx, dy) => {
+					const a = pinchGap(landmarks(gap))!;
+					const b = pinchGap(landmarks(gap, 190, scale, dx, dy))!;
+					return Math.abs(a - b) < 1e-6;
+				}
+			)
+		);
+	});
+});
+
+describe('HandStabilizer: pinch', () => {
+	const seen = (pinch: number | null | undefined): RawHand[] => [
+		{ gesture: 'None', score: 0.9, x: 0, y: 0, pinch }
+	];
+
+	it('closes below one line and opens above another, and holds in between', () => {
+		const s = new HandStabilizer();
+		expect(s.update(seen(0.6)).lead?.pinch).toBe(false);
+		expect(s.update(seen((PINCH_ON + PINCH_OFF) / 2)).lead?.pinch).toBe(false);
+		expect(s.update(seen(PINCH_ON - 0.05)).lead?.pinch).toBe(true);
+		expect(s.update(seen((PINCH_ON + PINCH_OFF) / 2)).lead?.pinch).toBe(true);
+		expect(s.update(seen(PINCH_OFF + 0.05)).lead?.pinch).toBe(false);
+	});
+
+	it('opens when the gap cannot be measured', () => {
+		const s = new HandStabilizer();
+		s.update(seen(0.1));
+		expect(s.update(seen(0.1)).lead?.pinch).toBe(true);
+		expect(s.update(seen(null)).lead?.pinch).toBe(false);
+		s.update(seen(0.1));
+		expect(s.update(seen(undefined)).lead?.pinch).toBe(false);
+	});
+
+	it('keeps the pinch through a frame or two with no hand', () => {
+		const s = new HandStabilizer();
+		s.update(seen(0.1));
+		expect(s.update([]).lead?.pinch).toBe(true);
+	});
+
+	it('does not flutter when the gap wobbles round one line', () => {
+		fc.assert(
+			fc.property(
+				fc.array(fc.double({ min: PINCH_ON, max: PINCH_OFF, noNaN: true }), { maxLength: 50 }),
+				fc.boolean(),
+				(gaps, startClosed) => {
+					const s = new HandStabilizer();
+					const first = s.update(seen(startClosed ? 0 : 1)).lead!.pinch;
+					return gaps.every((g) => s.update(seen(g)).lead!.pinch === first);
+				}
+			)
+		);
 	});
 });

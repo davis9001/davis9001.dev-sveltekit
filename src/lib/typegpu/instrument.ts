@@ -4,15 +4,20 @@
  * through an analyser, so the particles hear exactly what the visitor hears.
  */
 import type { AudioSource } from './media';
+import { Looper, type LoopState } from './looper';
 import { midiToHz, type PerformanceEvent, type PerformanceState } from './performance';
 
 export interface Instrument extends AudioSource {
 	kind: 'hands';
 	apply(state: PerformanceState): void;
 	trigger(event: PerformanceEvent): void;
+	/** Where the two-bar loop is: off, waiting for the bar, recording (with progress 0..1) or playing. */
+	readonly loop: { state: LoopState; progress: number };
 }
 
 const ARP_PATTERN = [0, 1, 2, 1, 0, 2, 1, 2];
+/** The bass under the drums, one entry per sixteenth: semitones above the chord's root, or null. */
+const BASS_PATTERN = [0, null, null, 0, null, null, 12, null, 0, null, 7, null, null, 0, null, 12];
 
 export async function startInstrument(): Promise<Instrument> {
 	const Ctor =
@@ -35,6 +40,19 @@ export async function startInstrument(): Promise<Instrument> {
 	master.connect(compressor).connect(analyser).connect(ctx.destination);
 	const bus = ctx.createGain();
 	bus.connect(master);
+	// For a recording of the page: the same sound the speakers get.
+	const tap = ctx.createMediaStreamDestination();
+	analyser.connect(tap);
+	// The melody, the chord and the bass go through this gain. Each kick drum pushes it down for a
+	// moment, which makes room for the kick and gives the music its pump.
+	const duck = ctx.createGain();
+	duck.connect(bus);
+	const pan = (node: AudioNode, where: number, into: AudioNode) => {
+		if (!ctx.createStereoPanner || where === 0) return node.connect(into);
+		const p = ctx.createStereoPanner();
+		p.pan.value = Math.max(-1, Math.min(1, where));
+		return node.connect(p).connect(into);
+	};
 
 	// Echo: a delay that feeds itself.
 	const delay = ctx.createDelay(2);
@@ -67,7 +85,7 @@ export async function startInstrument(): Promise<Instrument> {
 	leadFilter.frequency.value = 1200;
 	const leadGain = ctx.createGain();
 	leadGain.gain.value = 0;
-	leadFilter.connect(leadGain).connect(bus);
+	leadFilter.connect(leadGain).connect(duck);
 	const leadSaw = ctx.createOscillator();
 	leadSaw.type = 'sawtooth';
 	leadSaw.detune.value = -6;
@@ -80,6 +98,15 @@ export async function startInstrument(): Promise<Instrument> {
 	leadSquare.connect(squareGain).connect(leadFilter);
 	leadSaw.start();
 	leadSquare.start();
+	// A slow wobble of the pitch, so a held note is alive.
+	const vibrato = ctx.createOscillator();
+	vibrato.frequency.value = 5.2;
+	const vibratoDepth = ctx.createGain();
+	vibratoDepth.gain.value = 7;
+	vibrato.connect(vibratoDepth);
+	vibratoDepth.connect(leadSaw.detune);
+	vibratoDepth.connect(leadSquare.detune);
+	vibrato.start();
 
 	// Pad: the chord, always underneath while a hand is in view.
 	const padFilter = ctx.createBiquadFilter();
@@ -87,7 +114,7 @@ export async function startInstrument(): Promise<Instrument> {
 	padFilter.frequency.value = 900;
 	const padGain = ctx.createGain();
 	padGain.gain.value = 0;
-	padFilter.connect(padGain).connect(bus);
+	padFilter.connect(padGain).connect(duck);
 	const padVoices = [0, 1, 2].map(() => {
 		const o = ctx.createOscillator();
 		o.type = 'sawtooth';
@@ -111,6 +138,9 @@ export async function startInstrument(): Promise<Instrument> {
 		o.connect(g).connect(bus);
 		o.start(t);
 		o.stop(t + 0.36);
+		duck.gain.cancelScheduledValues(t);
+		duck.gain.setValueAtTime(0.4, t);
+		duck.gain.linearRampToValueAtTime(1, t + 0.24);
 	};
 	const hiss = (t: number, hz: number, type: BiquadFilterType, peak: number, len: number) => {
 		const src = ctx.createBufferSource();
@@ -131,7 +161,8 @@ export async function startInstrument(): Promise<Instrument> {
 		len: number,
 		type: OscillatorType,
 		peak: number,
-		lp: number
+		lp: number,
+		where = 0
 	) => {
 		const o = ctx.createOscillator();
 		o.type = type;
@@ -143,9 +174,35 @@ export async function startInstrument(): Promise<Instrument> {
 		const g = ctx.createGain();
 		g.gain.setValueAtTime(peak, t);
 		g.gain.exponentialRampToValueAtTime(0.001, t + len);
-		o.connect(f).connect(g).connect(bus);
+		pan(o.connect(f).connect(g), where, duck);
 		o.start(t);
 		o.stop(t + len + 0.02);
+	};
+	// A struck note: a sine with a quieter one two octaves up that dies sooner, like a small bell.
+	const bell = (t: number, midi: number, peak: number, where = 0) => {
+		for (const [ratio, level, len] of [
+			[1, 1, 1.1],
+			[4, 0.28, 0.35]
+		]) {
+			const o = ctx.createOscillator();
+			o.type = 'sine';
+			o.frequency.value = midiToHz(midi) * ratio;
+			const g = ctx.createGain();
+			g.gain.setValueAtTime(0.0001, t);
+			g.gain.exponentialRampToValueAtTime(peak * level, t + 0.006);
+			g.gain.exponentialRampToValueAtTime(0.001, t + len);
+			pan(o.connect(g), where, bus);
+			o.start(t);
+			o.stop(t + len + 0.02);
+		}
+	};
+	const clap = (t: number) => {
+		for (const [at, peak] of [
+			[0, 0.5],
+			[0.012, 0.4],
+			[0.026, 0.7]
+		])
+			hiss(t + at, 1500, 'bandpass', peak, 0.11);
 	};
 	const sweep = (t: number, from: number, to: number, len: number, peak: number) => {
 		const o = ctx.createOscillator();
@@ -168,6 +225,9 @@ export async function startInstrument(): Promise<Instrument> {
 
 	// The latest state, read by the step scheduler.
 	let cur: PerformanceState | null = null;
+	const looper = new Looper();
+	// Notes struck since the last step, for the looper to write down.
+	let struck: number[] = [];
 
 	// Sixteenth-note scheduler for the drums and the arpeggio.
 	let step = 0;
@@ -184,19 +244,31 @@ export async function startInstrument(): Promise<Instrument> {
 				if (s % 4 === 0) kick(next);
 				if (s === 4 || s === 12) hiss(next, 1800, 'bandpass', 0.6, 0.16);
 				hiss(next, 8000, 'highpass', s % 2 === 0 ? 0.1 : 0.24, 0.05);
-				if (s % 4 === 0) pluck(next, cur.chord[0] - 12, sixteenth * 3, 'sine', 0.5, 400);
+				const semis = BASS_PATTERN[s];
+				if (semis !== null)
+					pluck(next, cur.chord[0] - 12 + semis, sixteenth * 2.4, 'sawtooth', 0.42, 520);
 			}
 			if (cur.arp && cur.active) {
-				const tone = cur.chord[ARP_PATTERN[step % ARP_PATTERN.length] % cur.chord.length];
+				const tone =
+					cur.chord[ARP_PATTERN[step % ARP_PATTERN.length] % cur.chord.length] +
+					24 +
+					cur.octave * 12;
 				pluck(
 					next,
-					tone + 24 + cur.octave * 12,
+					tone,
 					sixteenth * 2.2,
 					'triangle',
 					0.3,
-					1500 + cur.cutoff * 5000
+					1500 + cur.cutoff * 5000,
+					step % 2 === 0 ? -0.45 : 0.45
 				);
+				struck.push(tone);
 			}
+			// The loop: write down what the lead plays, or play back what it wrote.
+			const live = cur.gate && !cur.freeze && cur.active ? cur.note : null;
+			for (const note of looper.step(step, live, struck))
+				pluck(next, note, sixteenth * 3.2, 'square', 0.13, 2600, -0.3);
+			struck = [];
 			next += sixteenth;
 			step++;
 		}
@@ -217,7 +289,9 @@ export async function startInstrument(): Promise<Instrument> {
 		apply(s) {
 			cur = s;
 			const now = ctx.currentTime;
-			aim(master.gain, s.active ? s.volume * 0.85 : 0, s.active ? 0.05 : 0.4);
+			// With no hand in view the drums and the loop play on, so a groove can be left running.
+			const alive = s.active || s.drums || looper.state === 'playing';
+			aim(master.gain, alive ? s.volume * 0.85 : 0, alive ? 0.05 : 0.4);
 
 			// Melody. A fist or a freeze lets go of the note; the echo carries what is left.
 			const sounding = s.gate && !s.freeze;
@@ -248,8 +322,28 @@ export async function startInstrument(): Promise<Instrument> {
 			);
 			aim(reverbWet.gain, 0.12 + s.swell * 0.7 + s.boost * 0.2, 0.15);
 		},
+		get loop() {
+			return { state: looper.state, progress: looper.progress };
+		},
+		stream() {
+			return tap.stream;
+		},
 		trigger(e) {
 			const t = ctx.currentTime + 0.01;
+			if (e.type === 'pluck' && e.note !== undefined) {
+				// Low notes to the left and high notes to the right, as on a keyboard.
+				bell(t, e.note, 0.5, cur ? (cur.lane / 10) * 1.2 - 0.6 : 0);
+				struck.push(e.note);
+				return;
+			}
+			if (e.type === 'clap') {
+				clap(t);
+				return;
+			}
+			if (e.type === 'loop') {
+				looper.toggle();
+				return;
+			}
 			if (e.type === 'chord' && cur) {
 				cur.chord.forEach((m, i) => pluck(t + i * 0.02, m + 24, 0.7, 'triangle', 0.22, 3200));
 				return;

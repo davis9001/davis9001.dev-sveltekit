@@ -77,6 +77,8 @@ export default defineConfig(({ mode }) => {
 					// The synth (WebAudio) and the MediaPipe tracker need real devices. The rules they play are in performance.ts and gestures.ts.
 					'src/lib/typegpu/instrument.ts',
 					'src/lib/typegpu/handTracker.ts',
+					// Canvas and sound to a video file with MediaRecorder: needs a real browser.
+					'src/lib/typegpu/recorder.ts',
 					// Page route type files that just define load types
 					'src/routes/**/+page.ts',
 					// Hooks are tested implicitly through integration tests

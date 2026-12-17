@@ -10,6 +10,8 @@ import {
 	OCTAVE_MIN,
 	Performance,
 	SCALES,
+	laneAt,
+	laneNotes,
 	melodySteps,
 	midiName,
 	midiToHz,
@@ -420,5 +422,112 @@ describe('Performance: properties', () => {
 				}
 			)
 		);
+	});
+});
+
+describe('lanes', () => {
+	it('cuts the screen into one column per melody note', () => {
+		for (const scale of SCALES) {
+			const steps = melodySteps(scale);
+			expect(laneAt(0, scale)).toBe(0);
+			expect(laneAt(1, scale)).toBe(steps - 1);
+			expect(laneAt(0.5, scale)).toBe(Math.floor(steps / 2));
+			expect(laneAt(NaN, scale)).toBe(0);
+			expect(laneAt(-3, scale)).toBe(0);
+			expect(laneAt(7, scale)).toBe(steps - 1);
+		}
+	});
+
+	it('names the note of every column, rising, from the root to the root two octaves up', () => {
+		for (const scale of SCALES) {
+			const notes = laneNotes(scale, 0);
+			expect(notes).toHaveLength(melodySteps(scale));
+			expect(notes[0]).toBe(LEAD_BASE);
+			expect(notes[notes.length - 1]).toBe(LEAD_BASE + 24);
+			for (let i = 1; i < notes.length; i++) expect(notes[i]).toBeGreaterThan(notes[i - 1]);
+			expect(laneNotes(scale, 1)).toEqual(notes.map((n) => n + 12));
+		}
+	});
+
+	it('agrees with the note the performance plays', () => {
+		fc.assert(
+			fc.property(fc.double({ min: -1, max: 1, noNaN: true }), (x) => {
+				const p = new Performance();
+				const { state } = p.update(lead('Open_Palm', x), 0);
+				return laneNotes(p.scale, state.octave)[state.lane] === state.note;
+			})
+		);
+	});
+});
+
+describe('pinch, clap and loop', () => {
+	const pinching = (x: number): Hands => ({
+		lead: { gesture: 'None', x, y: 0, pinch: true },
+		support: null
+	});
+
+	it('plucks the note under the lead hand, once per pinch', () => {
+		const p = new Performance();
+		const { events } = play(p, [
+			[lead('None', 0.3), 0.1],
+			[pinching(0.3), 0.1],
+			[pinching(0.3), 0.1],
+			[pinching(0.3), 0.1],
+			[lead('None', 0.3), 0.1],
+			[pinching(-1), 0.1]
+		]);
+		const plucks = events.filter((e) => e.type === 'pluck');
+		expect(plucks).toHaveLength(2);
+		expect(plucks[0].note).toBe(LEAD_BASE + quantizeToScale(0.65, SCALES[0]));
+		expect(plucks[0].label).toBe(midiName(plucks[0].note!));
+		expect(plucks[1].note).toBe(LEAD_BASE);
+	});
+
+	it('plucks in the octave the lead is in', () => {
+		const p = new Performance();
+		const { events } = play(p, [
+			[lead('Thumb_Up', -1), 0.1],
+			[lead('None', -1), 0.1],
+			[pinching(-1), 0.1]
+		]);
+		expect(events.find((e) => e.type === 'pluck')?.note).toBe(LEAD_BASE + 12);
+	});
+
+	it('claps when the support hand pinches', () => {
+		const p = new Performance();
+		const hands = (pinch: boolean): Hands => ({
+			lead: hand('None', 0.5),
+			support: { gesture: 'None', x: -0.5, y: 0, pinch }
+		});
+		const { events } = play(p, [
+			[hands(false), 0.1],
+			[hands(true), 0.1],
+			[hands(true), 0.1],
+			[hands(false), 0.1],
+			[hands(true), 0.1]
+		]);
+		expect(events.map((e) => e.type)).toEqual(['clap', 'clap']);
+	});
+
+	it('does not pluck again when a pinching hand comes back after it left', () => {
+		const p = new Performance();
+		const { events } = play(p, [
+			[pinching(0), 0.1],
+			[none, 0.1],
+			[pinching(0), 0.1]
+		]);
+		expect(events.filter((e) => e.type === 'pluck')).toHaveLength(2);
+	});
+
+	it('asks for the loop when the support hand points up, and not when the lead does', () => {
+		const p = new Performance();
+		const { events } = play(p, [
+			[both('Open_Palm', 'None'), 0.1],
+			[both('Open_Palm', 'Pointing_Up'), 0.1],
+			[both('Open_Palm', 'Pointing_Up'), 0.1],
+			[both('Pointing_Up', 'None'), 0.1],
+			[both('None', 'Pointing_Up'), 0.1]
+		]);
+		expect(events.filter((e) => e.type === 'loop')).toHaveLength(2);
 	});
 });

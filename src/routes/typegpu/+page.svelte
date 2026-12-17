@@ -1,34 +1,35 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
-	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import SocialLinks from '$lib/components/SocialLinks.svelte';
-	import Footer from '$lib/components/Footer.svelte';
 	import SEO from '$lib/components/SEO.svelte';
 	import type { ParticleField, HandPull } from '$lib/typegpu/particleField';
 	import type { AudioSource, CameraSource } from '$lib/typegpu/media';
 	import type { Instrument } from '$lib/typegpu/instrument';
 	import type { HandTracker, Point } from '$lib/typegpu/handTracker';
+	import type { ClipRecorder } from '$lib/typegpu/recorder';
+	import type { LoopState } from '$lib/typegpu/looper';
 	import { describeMediaError } from '$lib/typegpu/mediaErrors';
 	import { AudioAnalyzer } from '$lib/typegpu/audioAnalysis';
 	import { CameraField, gridFor } from '$lib/typegpu/cameraField';
-	import { GESTURE_LABEL, HandStabilizer, type Hand } from '$lib/typegpu/gestures';
+	import { GESTURE_LABEL, HandStabilizer, type Hands } from '$lib/typegpu/gestures';
+	import { VirtualHands } from '$lib/typegpu/virtualHands';
+	import { AutoQuality, DEFAULT_COUNT, TIERS } from '$lib/typegpu/quality';
+	import { parseRgb } from '$lib/typegpu/color';
 	import {
 		Performance,
-		SCALES,
+		laneNotes,
+		melodySteps,
 		midiName,
-		type PerformanceEvent,
 		type PerformanceState
 	} from '$lib/typegpu/performance';
-
-	$: homeHref = base || '/';
 
 	let canvas: HTMLCanvasElement;
 	let overlay: HTMLCanvasElement;
 	let frameEl: HTMLDivElement;
 	let state: 'loading' | 'running' | 'unsupported' | 'failed' = 'loading';
 	let fps = 0;
-	let count = 0;
+	let count = DEFAULT_COUNT;
 	let adapter = '';
 	let wgsl = '';
 
@@ -37,13 +38,20 @@
 	let size = 0.008;
 	let trail = 0.3;
 	let reactivity = 1;
+	let turbulence = 0.6;
+	let glow = 0.7;
+	let mirrors = 0;
+	/** 0 lets the page choose from the frame rate. */
+	let quality = 0;
 	let field: ParticleField | null = null;
 
 	// Sound and camera. All of it is off until the visitor turns it on.
-	type Busy = '' | 'mic' | 'demo' | 'camera' | 'hands';
+	type Busy = '' | 'mic' | 'demo' | 'camera' | 'hands' | 'pointer';
+	/** How the instrument is being played: with hands in the camera, or with a pointer and keys. */
+	type PlayMode = '' | 'camera' | 'pointer';
 	let audioKind: '' | 'mic' | 'demo' | 'hands' = '';
 	let cameraOn = false;
-	let handsOn = false;
+	let playMode: PlayMode = '';
 	let busy: Busy = '';
 	let message = '';
 	let meter = { bass: 0, mid: 0, treble: 0 };
@@ -53,27 +61,49 @@
 	const cameraField = new CameraField();
 	let media: typeof import('$lib/typegpu/media') | null = null;
 
-	// The hand instrument.
+	// The instrument.
 	let instrument: Instrument | null = null;
 	let tracker: HandTracker | null = null;
-	let landmarks: Point[][] = [];
 	const stabilizer = new HandStabilizer();
-	const performance_ = new Performance();
-	let hud: {
-		lead: Hand | null;
-		support: Hand | null;
-		music: PerformanceState | null;
-	} = { lead: null, support: null, music: null };
+	const virtual = new VirtualHands();
+	let performance_ = new Performance();
+	let hud: { hands: Hands; music: PerformanceState | null; loop: LoopState; loopProgress: number } =
+		{ hands: { lead: null, support: null }, music: null, loop: 'off', loopProgress: 0 };
 	let toast = '';
 	let toastKind: 'combo' | 'action' = 'action';
 	let toastTimer = 0;
 	let toastKey = 0;
 
-	// With the camera or the hands on, the particles follow you more than the wandering target.
-	$: calm = cameraOn || handsOn;
-	$: field?.setControls({ pull: calm ? pull * 0.35 : pull, swirl, size, trail, reactivity });
+	// Recording a clip.
+	let canRecord = false;
+	let clip: ClipRecorder | null = null;
+	let clipSeconds = 0;
+	let clipTimer = 0;
+	const CLIP_MAX_SECONDS = 30;
+
+	$: handsOn = playMode === 'camera';
+	$: pointerOn = playMode === 'pointer';
+	// With the camera or the instrument on, the particles follow you more than the wandering target.
+	$: calm = cameraOn || playMode !== '';
+	$: field?.setControls({
+		pull: calm ? pull * 0.35 : pull,
+		swirl,
+		size,
+		trail,
+		reactivity,
+		turbulence,
+		glow,
+		mirrors: Number(mirrors)
+	});
 
 	const loadMedia = async () => (media ??= await import('$lib/typegpu/media'));
+
+	const LOOP_TOAST: Record<LoopState, string> = {
+		off: 'Loop off',
+		armed: 'Loop: starts on the bar',
+		recording: 'Recording the loop',
+		playing: 'Loop on'
+	};
 
 	function showToast(text: string, kind: 'combo' | 'action') {
 		toast = text;
@@ -83,28 +113,29 @@
 		toastTimer = window.setTimeout(() => (toast = ''), kind === 'combo' ? 1600 : 1000);
 	}
 
-	function stopHands() {
+	function stopPlaying() {
 		tracker?.close();
 		tracker = null;
-		handsOn = false;
-		landmarks = [];
+		playMode = '';
 		stabilizer.reset();
-		hud = { lead: null, support: null, music: null };
+		virtual.reset();
+		hud = { hands: { lead: null, support: null }, music: null, loop: 'off', loopProgress: 0 };
 		field?.setHands([]);
+		field?.setSkeletons([]);
 		field?.setEffects({ boost: 0, freeze: false, hueSpin: false, playing: false });
 		instrument = null;
 		if (!cameraOn) releaseCamera();
 	}
 
 	function stopAudio() {
-		const wasHands = audioKind === 'hands';
+		const wasPlaying = audioKind === 'hands';
 		audioSource?.stop();
 		audioSource = null;
 		audioKind = '';
 		analyzer.reset();
 		field?.setAudio(null);
 		meter = { bass: 0, mid: 0, treble: 0 };
-		if (wasHands) stopHands();
+		if (wasPlaying) stopPlaying();
 	}
 
 	async function toggleAudio(kind: 'mic' | 'demo') {
@@ -126,7 +157,7 @@
 	}
 
 	function releaseCamera() {
-		if (cameraOn || handsOn) return;
+		if (cameraOn || playMode === 'camera') return;
 		cameraSource?.stop();
 		cameraSource = null;
 	}
@@ -159,32 +190,34 @@
 		}
 	}
 
+	const loadInstrument = () => import('$lib/typegpu/instrument').then((m) => m.startInstrument());
+
 	async function toggleHands() {
 		if (busy) return;
 		message = '';
-		if (handsOn) {
-			stopAudio();
-			return;
-		}
+		const was = playMode;
 		stopAudio();
+		if (was === 'camera') return;
 		busy = 'hands';
 		try {
 			await ensureCamera();
 			const [inst, trk] = await Promise.all([
-				import('$lib/typegpu/instrument').then((m) => m.startInstrument()),
+				loadInstrument(),
 				import('$lib/typegpu/handTracker').then((m) => m.createHandTracker(base))
 			]);
+			performance_ = new Performance();
 			instrument = inst;
 			tracker = trk;
 			audioSource = inst;
 			audioKind = 'hands';
-			handsOn = true;
+			playMode = 'camera';
 		} catch (err) {
 			console.error('Hand instrument failed to start', err);
 			message =
 				err instanceof DOMException ||
 				(err instanceof Error && /permission|denied|not.?found/i.test(err.message))
-					? describeMediaError(err, 'camera')
+					? describeMediaError(err, 'camera') +
+						' You can play with touch, a mouse or the keyboard instead.'
 					: 'Hand tracking could not start. The console has the error.';
 			instrument?.stop();
 			instrument = null;
@@ -196,9 +229,73 @@
 		}
 	}
 
+	async function togglePointer() {
+		if (busy) return;
+		message = '';
+		const was = playMode;
+		stopAudio();
+		if (was === 'pointer') return;
+		busy = 'pointer';
+		try {
+			const inst = await loadInstrument();
+			performance_ = new Performance();
+			instrument = inst;
+			audioSource = inst;
+			audioKind = 'hands';
+			playMode = 'pointer';
+			// The keys go to the field, so give it the keyboard.
+			frameEl?.focus({ preventScroll: true });
+		} catch (err) {
+			console.error('The instrument failed to start', err);
+			message = 'The sound could not start. The console has the error.';
+		} finally {
+			busy = '';
+		}
+	}
+
 	function goFullscreen() {
 		if (document.fullscreenElement) void document.exitFullscreen();
 		else void frameEl?.requestFullscreen?.();
+	}
+
+	function stopClip() {
+		clip?.stop();
+	}
+
+	async function toggleClip() {
+		if (clip) return stopClip();
+		if (!field) return;
+		message = '';
+		const { startClip, saveFile } = await import('$lib/typegpu/recorder');
+		// A video has no see-through parts, so paint the page's own colour behind the particles.
+		const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+		const page = parseRgb(getComputedStyle(document.body).backgroundColor);
+		field.setBackdrop(dark ? [0.03, 0.03, 0.06] : (page ?? [1, 1, 1]));
+		clipSeconds = 0;
+		clipTimer = window.setInterval(() => clipSeconds++, 1000);
+		try {
+			clip = startClip({
+				canvas,
+				audio: audioSource?.stream?.() ?? null,
+				maxSeconds: CLIP_MAX_SECONDS,
+				onDone(file) {
+					window.clearInterval(clipTimer);
+					clip = null;
+					field?.setBackdrop(null);
+					if (file) {
+						saveFile(file);
+						message = `Saved ${file.name} to your downloads.`;
+					} else {
+						message = 'The recording was empty.';
+					}
+				}
+			});
+		} catch (err) {
+			console.error('Recording failed to start', err);
+			window.clearInterval(clipTimer);
+			field.setBackdrop(null);
+			message = 'This browser could not record the canvas.';
+		}
 	}
 
 	// Joints to join, for drawing a hand.
@@ -226,7 +323,18 @@
 		[0, 17]
 	];
 
-	function drawHands(points: Point[][], dark: boolean) {
+	/** What is drawn over the particles while the instrument is on. */
+	interface Stage {
+		skeletons: Point[][];
+		hands: Hands;
+		music: PerformanceState;
+		loop: LoopState;
+		loopProgress: number;
+		/** Draw a ring where each hand is: for the pointer, which has no skeleton. */
+		rings: boolean;
+	}
+
+	function drawStage(stage: Stage | null, dark: boolean) {
 		const ratio = Math.min(window.devicePixelRatio || 1, 2);
 		const w = Math.round(overlay.clientWidth * ratio);
 		const h = Math.round(overlay.clientHeight * ratio);
@@ -237,26 +345,80 @@
 		const g = overlay.getContext('2d');
 		if (!g) return;
 		g.clearRect(0, 0, w, h);
-		const line = dark ? 'rgba(255,255,255,0.75)' : 'rgba(20,20,60,0.75)';
-		g.lineWidth = 2 * ratio;
+		if (!stage) return;
+		const ink = dark ? '255,255,255' : '20,20,60';
+		const px = (p: Point) => ((p.x + 1) / 2) * w;
+		const py = (p: Point) => ((1 - p.y) / 2) * h;
+
+		// The note of each column, with the lead's column lit.
+		const notes = laneNotes(performance_.scale, stage.music.octave);
+		const lane = w / notes.length;
+		const sounding = stage.music.gate || stage.music.arp;
+		if (stage.hands.lead) {
+			const x = stage.music.lane * lane;
+			const band = g.createLinearGradient(0, 0, 0, h);
+			band.addColorStop(0, `rgba(${ink},0)`);
+			band.addColorStop(1, `rgba(${ink},${sounding ? 0.22 : 0.1})`);
+			g.fillStyle = band;
+			g.fillRect(x, 0, lane, h);
+		}
+		g.lineWidth = ratio;
+		g.strokeStyle = `rgba(${ink},0.1)`;
+		g.beginPath();
+		for (let i = 1; i < notes.length; i++) {
+			g.moveTo(Math.round(i * lane) + 0.5, h * 0.55);
+			g.lineTo(Math.round(i * lane) + 0.5, h);
+		}
+		g.stroke();
+		g.font = `600 ${Math.round(11 * ratio)}px ui-sans-serif, system-ui, sans-serif`;
+		g.textAlign = 'center';
+		g.textBaseline = 'bottom';
+		const roomy = lane > 34 * ratio;
+		notes.forEach((midi, i) => {
+			const name = midiName(midi);
+			const here = !!stage.hands.lead && i === stage.music.lane;
+			const root = (midi - notes[0]) % 12 === 0;
+			g.fillStyle = `rgba(${ink},${here ? 1 : root ? 0.8 : 0.5})`;
+			g.fillText(roomy ? name : name.replace(/-?\d+$/, ''), (i + 0.5) * lane, h - 5 * ratio);
+		});
+
+		// The loop: a bar across the top that fills while it records.
+		if (stage.loop === 'recording' || stage.loop === 'armed') {
+			g.fillStyle = dark ? 'rgba(255,90,90,0.9)' : 'rgba(179,38,30,0.9)';
+			g.fillRect(0, 0, w * (stage.loop === 'armed' ? 0.01 : stage.loopProgress), 4 * ratio);
+		}
+
+		// The hands: faint bones under the particles that draw them.
 		g.lineCap = 'round';
-		points.forEach((hand, i) => {
-			g.strokeStyle = i === 0 ? line : line;
-			g.fillStyle = dark ? '#ffd166' : '#b3261e';
-			const px = (p: Point) => ((p.x + 1) / 2) * w;
-			const py = (p: Point) => ((1 - p.y) / 2) * h;
+		g.lineWidth = 1.5 * ratio;
+		g.strokeStyle = `rgba(${ink},0.28)`;
+		for (const hand of stage.skeletons) {
 			g.beginPath();
 			for (const [a, b] of BONES) {
 				g.moveTo(px(hand[a]), py(hand[a]));
 				g.lineTo(px(hand[b]), py(hand[b]));
 			}
 			g.stroke();
-			for (const p of hand) {
+		}
+		if (stage.rings) {
+			for (const hand of [stage.hands.lead, stage.hands.support]) {
+				if (!hand) continue;
+				const on = hand.gesture !== 'None';
+				g.strokeStyle = `rgba(${ink},${on ? 0.9 : 0.45})`;
+				g.lineWidth = (on ? 2.5 : 1.5) * ratio;
 				g.beginPath();
-				g.arc(px(p), py(p), 3 * ratio, 0, Math.PI * 2);
-				g.fill();
+				g.arc(px(hand), py(hand), (on ? 16 : 11) * ratio, 0, Math.PI * 2);
+				g.stroke();
 			}
-		});
+		}
+	}
+
+	function onKeyDown(e: KeyboardEvent) {
+		if (playMode !== 'pointer' || e.ctrlKey || e.metaKey || e.altKey) return;
+		if (virtual.keyDown(e.code, e.repeat)) e.preventDefault();
+	}
+	function onKeyUp(e: KeyboardEvent) {
+		virtual.keyUp(e.code);
 	}
 
 	onMount(() => {
@@ -277,27 +439,57 @@
 					return;
 				}
 				field = f;
-				count = mod.PARTICLE_COUNT;
+				count = f.count;
 				adapter = f.adapter;
 				wgsl = f.wgsl;
 				state = 'running';
+				canRecord = (await import('$lib/typegpu/recorder')).canRecordClips();
 
 				const root = document.documentElement;
 				const isDark = () => root.getAttribute('data-theme') === 'dark';
 				const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+				const auto = new AutoQuality(DEFAULT_COUNT);
 
+				// The pointer pulls the particles; with the instrument on, it also plays.
 				let hovering = false;
 				let px = 0;
 				let py = 0;
-				const onMove = (e: PointerEvent) => {
+				const at = (e: PointerEvent) => {
 					const r = canvas.getBoundingClientRect();
-					px = ((e.clientX - r.left) / r.width) * 2 - 1;
-					py = -(((e.clientY - r.top) / r.height) * 2 - 1);
-					hovering = true;
+					return {
+						x: ((e.clientX - r.left) / r.width) * 2 - 1,
+						y: -(((e.clientY - r.top) / r.height) * 2 - 1)
+					};
 				};
-				const onLeave = () => (hovering = false);
+				const onDown = (e: PointerEvent) => {
+					if (playMode !== 'pointer') return;
+					const p = at(e);
+					virtual.pointerDown(e.pointerId, p.x, p.y);
+					canvas.setPointerCapture?.(e.pointerId);
+					e.preventDefault();
+					frameEl?.focus({ preventScroll: true });
+				};
+				const onMove = (e: PointerEvent) => {
+					const p = at(e);
+					px = p.x;
+					py = p.y;
+					hovering = true;
+					if (playMode !== 'pointer') return;
+					virtual.pointerMove(e.pointerId, p.x, p.y);
+					if (e.pointerType === 'mouse') virtual.hover(p.x, p.y);
+				};
+				const onUp = (e: PointerEvent) => virtual.pointerUp(e.pointerId);
+				const onLeave = (e: PointerEvent) => {
+					hovering = false;
+					if (e.pointerType === 'mouse') virtual.leave();
+				};
+				const onBlur = () => virtual.reset();
+				canvas.addEventListener('pointerdown', onDown);
 				canvas.addEventListener('pointermove', onMove);
+				canvas.addEventListener('pointerup', onUp);
+				canvas.addEventListener('pointercancel', onUp);
 				canvas.addEventListener('pointerleave', onLeave);
+				frameEl.addEventListener('blur', onBlur);
 
 				let visible = true;
 				const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting));
@@ -311,7 +503,10 @@
 				let camAt = 0;
 				let orbit = 0;
 				let hudAt = 0;
-				let hands: { lead: Hand | null; support: Hand | null } = { lead: null, support: null };
+				let hands: Hands = { lead: null, support: null };
+				let skeletons: Point[][] = [];
+				let loopWas: LoopState = 'off';
+				let staged = false;
 				const loop = (now: number) => {
 					raf = requestAnimationFrame(loop);
 					if (!visible || document.hidden) {
@@ -327,40 +522,78 @@
 					}
 					const aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1);
 
-					// Hands: look, steady the guesses, play, and tell the particles.
-					if (handsOn && tracker && cameraSource && instrument) {
-						const seen = tracker.detect(cameraSource.video, aspect);
-						if (seen) {
-							hands = stabilizer.update(seen.hands);
-							landmarks = seen.landmarks;
-							drawHands(landmarks, isDark());
+					// As many particles as the GPU keeps smooth, unless the visitor chose a number.
+					f.setCount(Number(quality) > 0 ? Number(quality) : auto.update(dt));
+					if (f.count !== count) count = f.count;
+
+					// The instrument: read the hands, play, and tell the particles.
+					const inst = instrument;
+					if (playMode !== '' && inst) {
+						if (playMode === 'camera' && tracker && cameraSource) {
+							const seen = tracker.detect(cameraSource.video, aspect);
+							if (seen) {
+								hands = stabilizer.update(seen.hands);
+								// Left hand first, so a hand keeps its particles from frame to frame.
+								skeletons = [...seen.landmarks].sort((a, b) => a[9].x - b[9].x);
+							}
+						} else if (playMode === 'pointer') {
+							virtual.setLanes(melodySteps(performance_.scale));
+							hands = virtual.hands(now / 1000);
+							skeletons = [];
 						}
 						const { state: music, events } = performance_.update(hands, now / 1000);
-						instrument.apply(music);
-						for (const e of events as PerformanceEvent[]) {
-							instrument.trigger(e);
+						inst.apply(music);
+						for (const e of events) {
+							inst.trigger(e);
 							if (e.type === 'combo') showToast(e.label.toUpperCase(), 'combo');
-							else showToast(e.label, 'action');
+							else if (e.type !== 'pluck' && e.type !== 'clap' && e.type !== 'loop')
+								showToast(e.label, 'action');
 						}
+						const looping = inst.loop;
+						if (looping.state !== loopWas) {
+							showToast(LOOP_TOAST[looping.state], 'action');
+							loopWas = looping.state;
+						}
+						const drawn = skeletons.length > 0;
 						const pulls: HandPull[] = [];
 						for (const h of [hands.lead, hands.support]) {
 							if (h)
-								pulls.push({ x: h.x, y: h.y, strength: h.gesture === 'Closed_Fist' ? 0.5 : 1 });
+								pulls.push({
+									x: h.x,
+									y: h.y,
+									strength: (h.gesture === 'Closed_Fist' ? 0.5 : 1) * (drawn ? 0.6 : 1)
+								});
 						}
 						f.setHands(pulls);
+						f.setSkeletons(skeletons);
 						f.setEffects({
 							boost: music.boost,
 							freeze: music.freeze,
 							hueSpin: music.hueSpin,
-							playing: music.active
+							playing: music.active || music.drums || looping.state === 'playing'
 						});
+						drawStage(
+							{
+								skeletons,
+								hands,
+								music,
+								loop: looping.state,
+								loopProgress: looping.progress,
+								rings: playMode === 'pointer'
+							},
+							isDark()
+						);
+						staged = true;
 						if (now - hudAt > 100) {
-							hud = { lead: hands.lead, support: hands.support, music };
+							hud = { hands, music, loop: looping.state, loopProgress: looping.progress };
 							hudAt = now;
 						}
-					} else if (overlay && landmarks.length) {
-						landmarks = [];
-						drawHands([], isDark());
+					} else if (staged) {
+						staged = false;
+						hands = { lead: null, support: null };
+						skeletons = [];
+						loopWas = 'off';
+						drawStage(null, isDark());
 					}
 
 					let level = 0;
@@ -391,7 +624,8 @@
 					}
 
 					orbit += Math.max(dt, 0) * (0.4 + level * 1.4);
-					if (hovering) f.setTarget(px, py);
+					// While the pointer plays, it is already a hand: no second pull from the target.
+					if (hovering && playMode !== 'pointer') f.setTarget(px, py);
 					else f.setTarget(Math.cos(orbit) * 0.55, Math.sin(orbit * 1.375) * 0.45);
 					f.setDark(isDark());
 					f.frame(reduced ? dt * 0.3 : dt);
@@ -401,9 +635,15 @@
 				cleanup = () => {
 					cancelAnimationFrame(raf);
 					io.disconnect();
+					canvas.removeEventListener('pointerdown', onDown);
 					canvas.removeEventListener('pointermove', onMove);
+					canvas.removeEventListener('pointerup', onUp);
+					canvas.removeEventListener('pointercancel', onUp);
 					canvas.removeEventListener('pointerleave', onLeave);
+					frameEl?.removeEventListener('blur', onBlur);
 					window.clearTimeout(toastTimer);
+					window.clearInterval(clipTimer);
+					stopClip();
 					stopAudio();
 					cameraOn = false;
 					cameraField.reset();
@@ -422,50 +662,97 @@
 		};
 	});
 
-	const scaleName = (m: PerformanceState | null) => m?.scaleName ?? SCALES[0].name;
+	const clock = (s: number) => `0:${String(s).padStart(2, '0')}`;
+	const countLabel = (n: number) => (n >= 1_000_000 ? '1 million' : `${n / 1000},000`);
 </script>
 
 <SEO
 	title="TypeGPU"
-	description="A 100,000-particle simulation on the GPU, written in TypeScript with TypeGPU. It moves to your music through the microphone and gathers on your outline through the webcam."
+	description="Up to a million particles on the GPU, written in TypeScript with TypeGPU. Play them as an instrument with your hands in front of the webcam, or with touch, a mouse or the keyboard. They also dance to the microphone."
 	path="/typegpu"
 />
 
 <div class="px-6 sm:px-8 py-2 bg-background text-foreground min-h-screen overflow-x-hidden">
-	<header class="flex justify-between items-center p-2 sm:p-4 mx-auto z-50 relative gap-2">
-		<nav class="flex-shrink-0">
-			<a href={homeHref} class="internal-button text-sm px-3 py-2">« davis9001.dev</a>
-		</nav>
-		<div class="flex items-center gap-4">
-			<ThemeSwitcher variant="inline" simpleToggle={true} />
-		</div>
-	</header>
-
-	<main class="px-2 sm:p-9 flex-1">
+	<div class="px-2 sm:p-9 flex-1">
 		<div class="mx-auto max-w-5xl">
 			<h1 class="text-3xl sm:text-4xl lg:text-5xl font-bold heading-title">TypeGPU</h1>
 			<p class="text-lg intro">
 				<a class="text-accent-link" href="https://docs.swmansion.com/TypeGPU/">TypeGPU</a> lets you write
-				WebGPU shaders in TypeScript. This page runs 100,000 particles on your GPU. A compute shader moves
-				them and a render shader draws them, and both are TypeScript functions that TypeGPU turns into
-				WGSL. Move the pointer over the field to pull them along. Turn on the microphone and they dance
-				to what they hear. Turn on the camera and they gather on your outline. Or play the page with your
-				hands: your gestures make the music, and the particles follow your hands and the sound.
+				WebGPU shaders in TypeScript. This page runs from 50,000 to a million particles on your GPU, as
+				many as it keeps smooth. A compute shader moves them and render shaders draw them, add the glow
+				and fold the kaleidoscope, and all of them are TypeScript functions that TypeGPU turns into WGSL.
+			</p>
+			<p class="text-lg intro">
+				It is also an instrument. Play it with your hands in front of the webcam: your gestures make
+				the music, and the particles draw your hands and move to the sound. No camera? Play it with
+				touch, a mouse or the keyboard. Or turn on the microphone and let the particles dance to
+				your own music.
 			</p>
 			<p class="privacy">
-				The microphone, the camera and the hand tracking all run in this tab only. Nothing is
-				recorded or sent anywhere, and they stay off until you press a button.
+				The microphone, the camera and the hand tracking all run in this tab only. Nothing is sent
+				anywhere, and they stay off until you press a button. "Record a clip" saves a video to your
+				device: the particles as you see them and the page's own music, never the camera picture or
+				the microphone.
 			</p>
 		</div>
 
 		<div class="mx-auto max-w-5xl py-6">
-			<div class="frame" bind:this={frameEl}>
+			<!-- The field takes the keyboard while the instrument is played with keys. -->
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+			<div
+				class="frame"
+				class:playing={pointerOn}
+				bind:this={frameEl}
+				tabindex={pointerOn ? 0 : -1}
+				role={pointerOn ? 'application' : undefined}
+				aria-label="Particle field{pointerOn
+					? '. The instrument is on: the keys listed under Without a camera play it.'
+					: ''}"
+				on:keydown={onKeyDown}
+				on:keyup={onKeyUp}
+			>
 				<canvas bind:this={canvas} class:hidden={state !== 'running'} aria-hidden="true"></canvas>
 				<canvas bind:this={overlay} class="overlay" aria-hidden="true"></canvas>
 				{#if toast}
 					{#key toastKey}
 						<p class="toast" class:combo={toastKind === 'combo'} role="status">{toast}</p>
 					{/key}
+				{/if}
+				{#if clip}
+					<p class="rec" role="status">
+						<span class="dot" aria-hidden="true"></span> REC {clock(clipSeconds)}
+					</p>
+				{/if}
+				{#if playMode !== '' && hud.music}
+					<div class="stage-hud" aria-live="off">
+						<span class="note">{hud.hands.lead ? midiName(hud.music.note) : '—'}</span>
+						<span class="what">
+							{#if hud.hands.lead}
+								{hud.hands.lead.gesture === 'None' && pointerOn
+									? 'press to play'
+									: GESTURE_LABEL[hud.hands.lead.gesture]}
+							{:else}
+								{handsOn ? 'show a hand' : 'touch the field, or press a key'}
+							{/if}
+						</span>
+						<span class="chips">
+							<span>{hud.music.scaleName}</span>
+							<span>{hud.music.chordName}</span>
+							<span>{hud.music.bpm} bpm</span>
+							{#if hud.music.octave !== 0}
+								<span>octave {hud.music.octave > 0 ? '+' : ''}{hud.music.octave}</span>
+							{/if}
+							{#if hud.music.drums}<span class="lit">drums</span>{/if}
+							{#if hud.loop === 'playing'}<span class="lit">loop</span>{/if}
+							{#if hud.loop === 'armed'}<span class="hot">loop ready</span>{/if}
+							{#if hud.loop === 'recording'}
+								<span class="hot">loop rec {Math.round(hud.loopProgress * 100)}%</span>
+							{/if}
+							{#if hud.hands.support}
+								<span>volume {Math.round(hud.music.volume * 100)}%</span>
+							{/if}
+						</span>
+					</div>
 				{/if}
 				{#if state === 'loading'}
 					<p class="notice">Starting the GPU…</p>
@@ -482,7 +769,7 @@
 			</div>
 
 			{#if state === 'running'}
-				<div class="sources" role="group" aria-label="Sound, camera and hands">
+				<div class="sources" role="group" aria-label="Instrument, sound and camera">
 					<button
 						type="button"
 						class="source primary"
@@ -496,6 +783,16 @@
 							: handsOn
 								? 'Hands on: stop'
 								: 'Play with your hands'}
+					</button>
+					<button
+						type="button"
+						class="source primary"
+						class:on={pointerOn}
+						aria-pressed={pointerOn}
+						disabled={busy !== ''}
+						on:click={togglePointer}
+					>
+						{pointerOn ? 'Touch and keys on: stop' : 'Play with touch or keys'}
 					</button>
 					<button
 						type="button"
@@ -531,6 +828,17 @@
 					>
 						{audioKind === 'demo' ? 'Stop the demo beat' : 'Play a demo beat'}
 					</button>
+					{#if canRecord}
+						<button
+							type="button"
+							class="source"
+							class:recording={!!clip}
+							aria-pressed={!!clip}
+							on:click={toggleClip}
+						>
+							{clip ? `Stop and save (${clock(clipSeconds)})` : 'Record a clip'}
+						</button>
+					{/if}
 					<button type="button" class="source" on:click={goFullscreen}>Fullscreen</button>
 					{#if audioKind}
 						<div class="meters" aria-hidden="true" title="Bass, mid, treble">
@@ -542,34 +850,8 @@
 				</div>
 				<p class="message" role="status" aria-live="polite">{message}</p>
 
-				{#if handsOn}
-					<div class="hud" aria-live="off">
-						<div>
-							<h2>Lead hand <small>right side</small></h2>
-							<p>
-								{hud.lead ? GESTURE_LABEL[hud.lead.gesture] : 'show a hand'}
-								{#if hud.lead && hud.music}· {midiName(hud.music.note)}{/if}
-							</p>
-						</div>
-						<div>
-							<h2>Support hand <small>left side</small></h2>
-							<p>
-								{hud.support ? GESTURE_LABEL[hud.support.gesture] : 'optional'}
-								{#if hud.support && hud.music}· volume {Math.round(hud.music.volume * 100)}%{/if}
-							</p>
-						</div>
-						<div>
-							<h2>Music</h2>
-							<p>
-								{scaleName(hud.music)} · {hud.music?.chordName ?? 'Am'} · {hud.music?.bpm ?? 110} bpm
-								· octave {hud.music?.octave ?? 0} · drums {hud.music?.drums ? 'on' : 'off'}
-							</p>
-						</div>
-					</div>
-				{/if}
-
-				<details class="guide" open={!handsOn}>
-					<summary>Hand gestures and combos</summary>
+				<details class="guide" open={playMode === ''}>
+					<summary>How to play: gestures, keys and combos</summary>
 					<div class="guide-grid">
 						<div>
 							<h3>Lead hand (right side, or your only hand)</h3>
@@ -579,6 +861,7 @@
 								<li><b>Open palm</b>: play the melody</li>
 								<li><b>Fist</b>: silence</li>
 								<li><b>Point up</b>: arpeggiate the chord</li>
+								<li><b>Pinch</b> (thumb to index, other fingers open): pluck one note</li>
 								<li><b>Victory</b>: next chord</li>
 								<li><b>Thumb up / down</b>: octave up / down</li>
 								<li><b>I love you</b> (thumb, index and pinky out): drums on or off</li>
@@ -589,6 +872,11 @@
 							<ul>
 								<li><b>Height</b>: volume</li>
 								<li><b>Left and right</b>: echo</li>
+								<li>
+									<b>Point up</b>: record a loop. It starts on the next bar and takes two bars of
+									what the lead plays. Point again to clear it
+								</li>
+								<li><b>Pinch</b>: clap</li>
 								<li><b>Victory</b>: next scale</li>
 								<li><b>Thumb up / down</b>: faster / slower</li>
 								<li><b>I love you</b>: drums on or off</li>
@@ -599,13 +887,34 @@
 							<ul>
 								<li><b>Drop</b>: lead fist, then open palm</li>
 								<li><b>Rise</b>: lead thumb up twice, quickly</li>
-								<li><b>Prism</b>: point, then victory, then open palm, within three seconds</li>
+								<li>
+									<b>Prism</b>: point, then victory, then open palm, within three seconds. The
+									colours spin and the picture turns into a kaleidoscope
+								</li>
 								<li><b>Hype</b>: I love you with both hands</li>
 								<li>
 									<b>Freeze</b>: both fists. The sound loops in the echo and the particles hold
 									still
 								</li>
 								<li><b>Swell</b>: both palms open. Pull your hands apart to open up the room</li>
+							</ul>
+						</div>
+						<div>
+							<h3>Without a camera</h3>
+							<ul>
+								<li><b>Press and drag</b> on the field: play. Across is pitch, up is brighter</li>
+								<li><b>Second finger</b> (touch): the support hand</li>
+								<li><kbd>Z</kbd> hold: play · <kbd>A</kbd> hold: arpeggio</li>
+								<li><kbd>←</kbd> <kbd>→</kbd>: one note down or up</li>
+								<li>
+									<kbd>↑</kbd> <kbd>↓</kbd>: octave · <kbd>X</kbd>: pluck · <kbd>V</kbd>: clap
+								</li>
+								<li><kbd>C</kbd>: chord · <kbd>S</kbd>: scale · <kbd>D</kbd>: drums</li>
+								<li><kbd>[</kbd> <kbd>]</kbd>: tempo · <kbd>L</kbd>: loop</li>
+								<li>
+									<kbd>Space</kbd>: Drop · <kbd>P</kbd>: Prism · <kbd>H</kbd>: Hype ·
+									<kbd>F</kbd> hold: Freeze
+								</li>
 							</ul>
 						</div>
 					</div>
@@ -617,6 +926,15 @@
 
 				<div class="controls">
 					<label>
+						<span>Particles</span>
+						<select bind:value={quality}>
+							<option value={0}>Auto</option>
+							{#each TIERS as tier}
+								<option value={tier}>{countLabel(tier)}</option>
+							{/each}
+						</select>
+					</label>
+					<label>
 						<span>Pull <output>{pull.toFixed(2)}</output></span>
 						<input type="range" min="0" max="2" step="0.01" bind:value={pull} />
 					</label>
@@ -625,12 +943,29 @@
 						<input type="range" min="0" max="2" step="0.01" bind:value={swirl} />
 					</label>
 					<label>
+						<span>Turbulence <output>{turbulence.toFixed(2)}</output></span>
+						<input type="range" min="0" max="2" step="0.01" bind:value={turbulence} />
+					</label>
+					<label>
 						<span>Particle size <output>{size.toFixed(3)}</output></span>
 						<input type="range" min="0.004" max="0.03" step="0.001" bind:value={size} />
 					</label>
 					<label>
 						<span>Trails <output>{trail === 0 ? 'off' : trail.toFixed(2) + ' s'}</output></span>
 						<input type="range" min="0" max="1.5" step="0.05" bind:value={trail} />
+					</label>
+					<label>
+						<span>Glow <output>{glow === 0 ? 'off' : glow.toFixed(2)}</output></span>
+						<input type="range" min="0" max="1.5" step="0.05" bind:value={glow} />
+					</label>
+					<label>
+						<span>Mirrors</span>
+						<select bind:value={mirrors}>
+							<option value={0}>Off</option>
+							{#each [3, 4, 6, 8, 12] as n}
+								<option value={n}>{n}</option>
+							{/each}
+						</select>
 					</label>
 					<label>
 						<span>Sound reaction <output>{reactivity.toFixed(2)}</output></span>
@@ -653,10 +988,9 @@
 				</details>
 			{/if}
 		</div>
-	</main>
+	</div>
 
 	<SocialLinks />
-	<Footer />
 </div>
 
 <style>
@@ -753,32 +1087,119 @@
 			animation: none;
 		}
 	}
-	.hud {
-		margin-top: 1rem;
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-		gap: 0.75rem 1.5rem;
-		padding: 0.75rem 1rem;
-		border-radius: 0.5rem;
-		background: hsla(var(--foreground), 0.06);
-		border: 1px solid hsla(var(--foreground), 0.15);
+	.frame:focus-visible {
+		outline: 2px solid var(--color-primary);
+		outline-offset: 2px;
 	}
-	.hud h2 {
+	.frame.playing canvas {
+		touch-action: none;
+		cursor: crosshair;
+	}
+	.stage-hud {
+		position: absolute;
+		left: 0.6rem;
+		right: 0.6rem;
+		bottom: 1.7rem;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.3rem 0.7rem;
+		pointer-events: none;
+		font-variant-numeric: tabular-nums;
+		color: hsl(var(--foreground));
+	}
+	.stage-hud .note {
+		min-width: 3.2ch;
+		font-size: clamp(1.5rem, 4vw, 2.4rem);
+		font-weight: 800;
+		line-height: 1;
+		text-shadow: 0 0 12px hsl(var(--background));
+	}
+	.stage-hud .what {
+		font-size: 0.95rem;
+		font-weight: 600;
+		text-shadow: 0 0 8px hsl(var(--background));
+	}
+	.stage-hud .chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem;
+		margin-left: auto;
+	}
+	.stage-hud .chips span {
+		padding: 0.1rem 0.55rem;
+		border-radius: 999px;
+		font-size: 0.8rem;
+		font-weight: 600;
+		background: hsla(var(--background), 0.72);
+		border: 1px solid hsla(var(--foreground), 0.2);
+	}
+	.stage-hud .chips .lit {
+		background: hsl(var(--foreground));
+		color: hsl(var(--background));
+	}
+	.stage-hud .chips .hot,
+	.rec {
+		background: #b3261e;
+		border-color: #b3261e;
+		color: #fff;
+	}
+	.rec {
+		position: absolute;
+		top: 0.6rem;
+		right: 0.6rem;
+		margin: 0;
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		padding: 0.15rem 0.6rem;
+		border-radius: 999px;
 		font-size: 0.8rem;
 		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		color: hsla(var(--foreground), 0.85);
-	}
-	.hud h2 small {
-		font-weight: 400;
-		text-transform: none;
-		letter-spacing: 0;
-	}
-	.hud p {
-		margin-top: 0.15rem;
-		font-size: 1rem;
 		font-variant-numeric: tabular-nums;
+		pointer-events: none;
+	}
+	.rec .dot {
+		width: 0.55rem;
+		height: 0.55rem;
+		border-radius: 50%;
+		background: #fff;
+		animation: blink 1s steps(2, start) infinite;
+	}
+	@keyframes blink {
+		to {
+			visibility: hidden;
+		}
+	}
+	.source.recording {
+		background: #b3261e;
+		border-color: #b3261e;
+		color: #fff;
+	}
+	kbd {
+		display: inline-block;
+		min-width: 1.5em;
+		padding: 0 0.35em;
+		border-radius: 0.3em;
+		text-align: center;
+		font: inherit;
+		font-size: 0.85em;
+		font-weight: 600;
+		background: hsla(var(--foreground), 0.08);
+		border: 1px solid hsla(var(--foreground), 0.3);
+	}
+	.controls select {
+		padding: 0.3rem 0.5rem;
+		border-radius: 0.4rem;
+		font: inherit;
+		color: hsl(var(--foreground));
+		background: hsl(var(--background));
+		border: 1px solid hsla(var(--foreground), 0.3);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.rec .dot {
+			animation: none;
+		}
 	}
 	.guide {
 		margin-top: 1rem;
@@ -796,6 +1217,8 @@
 		line-height: 1.5;
 	}
 	.guide h3 {
+		font-size: 1rem;
+		line-height: 1.4;
 		font-weight: 700;
 		margin-bottom: 0.25rem;
 	}
@@ -885,7 +1308,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.25rem;
-		min-width: 12rem;
+		min-width: 10rem;
 		font-size: 0.9rem;
 	}
 	.controls output {

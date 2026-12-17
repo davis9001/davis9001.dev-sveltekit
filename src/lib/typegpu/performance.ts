@@ -6,10 +6,12 @@ import type { GestureName, Hands, Role } from './gestures';
  * Lead hand (right side of the screen, or the only hand)
  *   left-right = pitch, snapped to the scale   up-down = brightness
  *   open palm plays, fist is silence, pointing up arpeggiates the chord,
- *   victory = next chord, thumb up / down = octave, I-love-you = drums on / off
+ *   victory = next chord, thumb up / down = octave, I-love-you = drums on / off,
+ *   pinch (thumb to index finger, other fingers open) = pluck one note
  * Support hand (left side)
  *   height = volume   left-right = echo
- *   victory = next scale, thumb up / down = tempo, I-love-you = drums on / off
+ *   victory = next scale, thumb up / down = tempo, I-love-you = drums on / off,
+ *   pointing up = record a loop (again to clear it), pinch = clap
  * Combos
  *   Drop    lead fist, then open palm        Rise   thumb up twice
  *   Prism   point, victory, open palm        Hype   I-love-you with both hands
@@ -68,19 +70,37 @@ export const melodySteps = (scale: Scale) => scale.semis.length * MELODY_OCTAVES
 
 /** Semitones above the scale's root for a position across the screen, 0..1. */
 export function quantizeToScale(x01: number, scale: Scale): number {
-	const n = scale.semis.length;
+	return laneSemis(laneAt(x01, scale), scale);
+}
+
+/** The column of the screen a position 0..1 is in: 0 on the left, `melodySteps - 1` on the right. */
+export function laneAt(x01: number, scale: Scale): number {
 	const steps = melodySteps(scale);
 	const x = Number.isFinite(x01) ? Math.min(Math.max(x01, 0), 1) : 0;
-	const index = Math.min(steps - 1, Math.floor(x * steps));
-	return Math.floor(index / n) * 12 + scale.semis[index % n];
+	return Math.min(steps - 1, Math.floor(x * steps));
+}
+
+const laneSemis = (lane: number, scale: Scale) => {
+	const n = scale.semis.length;
+	return Math.floor(lane / n) * 12 + scale.semis[lane % n];
+};
+
+/** The note of every column, left to right, MIDI. */
+export function laneNotes(scale: Scale, octave: number): number[] {
+	return Array.from(
+		{ length: melodySteps(scale) },
+		(_, lane) => LEAD_BASE + octave * 12 + laneSemis(lane, scale)
+	);
 }
 
 export type ComboName = 'Drop' | 'Rise' | 'Prism' | 'Hype' | 'Freeze' | 'Swell';
 
 export interface PerformanceEvent {
-	type: 'chord' | 'scale' | 'octave' | 'tempo' | 'drums' | 'combo';
+	type: 'chord' | 'scale' | 'octave' | 'tempo' | 'drums' | 'combo' | 'pluck' | 'clap' | 'loop';
 	label: string;
 	combo?: ComboName;
+	/** For `pluck`: the note, MIDI. */
+	note?: number;
 }
 
 export interface PerformanceState {
@@ -91,6 +111,8 @@ export interface PerformanceState {
 	arp: boolean;
 	/** Melody note, MIDI. */
 	note: number;
+	/** Which of the `melodySteps` columns across the screen the lead is in. */
+	lane: number;
 	/** Chord tones, MIDI, in the octave of the key's root. */
 	chord: number[];
 	chordName: string;
@@ -131,6 +153,7 @@ export class Performance {
 	private spinUntil = -1;
 	private swell = 0;
 	private previous: Record<Role, GestureName> = { lead: 'None', support: 'None' };
+	private pinched: Record<Role, boolean> = { lead: false, support: false };
 	private lastSeen: Record<Role, Partial<Record<GestureName, number>>> = { lead: {}, support: {} };
 	private history: Entry[] = [];
 	private cooldown: Partial<Record<ComboName, number>> = {};
@@ -158,6 +181,16 @@ export class Performance {
 				this.previous[role] = now;
 				if (now !== 'None') this.onEdge(role, before, now, t, events);
 			}
+			const pinch = !!hand?.pinch;
+			if (hand && pinch && !this.pinched[role]) {
+				if (role === 'lead') {
+					const note = this.noteAt(hand.x);
+					events.push({ type: 'pluck', label: midiName(note), note });
+				} else {
+					events.push({ type: 'clap', label: 'Clap' });
+				}
+			}
+			this.pinched[role] = pinch;
 		}
 
 		const { lead, support } = hands;
@@ -176,6 +209,11 @@ export class Performance {
 		return { state: this.snapshot(hands, t), events };
 	}
 
+	/** The melody note under a hand at `x` (-1..1), in the current scale and octave. */
+	private noteAt(x: number): number {
+		return LEAD_BASE + this.octave * 12 + quantizeToScale(clamp01((x + 1) / 2), this.scale);
+	}
+
 	private snapshot(hands: Hands, t: number): PerformanceState {
 		const { lead, support } = hands;
 		const scale = this.scale;
@@ -187,6 +225,7 @@ export class Performance {
 			gate: gesture === 'Open_Palm',
 			arp: gesture === 'Pointing_Up',
 			note: LEAD_BASE + this.octave * 12 + quantizeToScale(x01, scale),
+			lane: laneAt(x01, scale),
 			chord: chord.intervals.map((i) => KEY_ROOT + chord.rootOffset + i),
 			chordName: chord.name,
 			scaleName: scale.name,
@@ -236,6 +275,8 @@ export class Performance {
 					label: `Octave ${this.octave > 0 ? '+' : ''}${this.octave}`
 				});
 			}
+		} else if (to === 'Pointing_Up') {
+			events.push({ type: 'loop', label: 'Loop' });
 		} else if (to === 'Victory') {
 			this.scaleIndex = (this.scaleIndex + 1) % SCALES.length;
 			// Keep the chord position, but it now comes from the new scale's progression.

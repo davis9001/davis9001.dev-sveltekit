@@ -38,6 +38,8 @@ export interface RawHand {
 	score: number;
 	x: number;
 	y: number;
+	/** `pinchGap` of this hand, or null when it could not be measured. */
+	pinch?: number | null;
 }
 
 /** One hand after steadying. */
@@ -45,6 +47,8 @@ export interface Hand {
 	gesture: GestureName;
 	x: number;
 	y: number;
+	/** Thumb and index finger are touching. */
+	pinch?: boolean;
 }
 
 export type Role = 'lead' | 'support';
@@ -77,6 +81,28 @@ export function videoToScreen(
 	return { x: clamp((1 - uu) * 2 - 1, -1, 1), y: clamp(1 - vv * 2, -1, 1) };
 }
 
+/** The gap closes below this, as a share of the palm's length. */
+export const PINCH_ON = 0.3;
+/** And opens again above this. The space between the two stops a flutter at the edge. */
+export const PINCH_OFF = 0.45;
+
+/**
+ * How far apart the tips of the thumb and the index finger are, as a share of the palm's length
+ * (wrist to the middle knuckle), from MediaPipe's 21 landmarks. Small means pinched.
+ * Returns null when the hand cannot be measured, or when the middle finger is curled: a fist also
+ * brings the thumb to the index finger, and a fist is not a pinch.
+ * The points must be in a space with square units (pixels, not 0..1 of a non-square image).
+ */
+export function pinchGap(points: readonly { x: number; y: number }[]): number | null {
+	if (points.length < 21) return null;
+	const dist = (a: number, b: number) =>
+		Math.hypot(points[a].x - points[b].x, points[a].y - points[b].y);
+	const palm = dist(0, 9);
+	if (!(palm > 0)) return null;
+	if (dist(0, 12) < palm * 1.3) return null;
+	return dist(4, 8) / palm;
+}
+
 /**
  * The hand on the right of the screen leads (it plays the melody); a second hand on the left
  * supports (volume, echo, key and tempo). A single hand always leads.
@@ -99,6 +125,7 @@ interface Slot {
 	missing: number;
 	x: number;
 	y: number;
+	pinch: boolean;
 }
 
 export interface StabilizerOptions {
@@ -148,11 +175,19 @@ export class HandStabilizer {
 				this.slots[role] = null;
 				return null;
 			}
-			return { gesture: slot.gesture, x: slot.x, y: slot.y };
+			return { gesture: slot.gesture, x: slot.x, y: slot.y, pinch: slot.pinch };
 		}
 		const guess: GestureName = seen.score >= this.minScore ? seen.gesture : 'None';
 		if (!slot) {
-			slot = { gesture: 'None', candidate: guess, count: 1, missing: 0, x: seen.x, y: seen.y };
+			slot = {
+				gesture: 'None',
+				candidate: guess,
+				count: 1,
+				missing: 0,
+				x: seen.x,
+				y: seen.y,
+				pinch: false
+			};
 			this.slots[role] = slot;
 		} else {
 			slot.missing = 0;
@@ -165,6 +200,9 @@ export class HandStabilizer {
 			}
 		}
 		if (slot.count >= this.confirmFrames) slot.gesture = slot.candidate;
-		return { gesture: slot.gesture, x: slot.x, y: slot.y };
+		const gap = seen.pinch;
+		if (gap === null || gap === undefined || gap > PINCH_OFF) slot.pinch = false;
+		else if (gap < PINCH_ON) slot.pinch = true;
+		return { gesture: slot.gesture, x: slot.x, y: slot.y, pinch: slot.pinch };
 	}
 }

@@ -3,7 +3,7 @@
  * this site (see scripts/sync-mediapipe.cjs and static/mediapipe), so the video never leaves the page
  * and no third party is contacted.
  */
-import { isGesture, videoToScreen, type RawHand } from './gestures';
+import { isGesture, pinchGap, videoToScreen, type RawHand } from './gestures';
 
 export interface Point {
 	x: number;
@@ -78,7 +78,11 @@ export async function createHandTracker(baseUrl: string): Promise<HandTracker> {
 				);
 				const top = result.gestures[i]?.[0];
 				const name = top && isGesture(top.categoryName) ? top.categoryName : 'None';
-				hands.push({ gesture: name, score: top?.score ?? 0, x: palm.x, y: palm.y });
+				// Measured in pixels of the video, where the units are square.
+				const pinch = pinchGap(
+					points.map((p) => ({ x: p.x * video.videoWidth, y: p.y * video.videoHeight }))
+				);
+				hands.push({ gesture: name, score: top?.score ?? 0, x: palm.x, y: palm.y, pinch });
 			});
 			return { hands, landmarks };
 		},

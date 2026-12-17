@@ -11,6 +11,8 @@ export interface AudioSource {
 	/** Fill `into` with the current spectrum (bytes, 0..255) and return it. */
 	spectrum(into: Uint8Array): Uint8Array;
 	binCount: number;
+	/** The sound as a stream, for a recording of the page. The microphone does not offer one. */
+	stream?(): MediaStream;
 	stop(): void;
 }
 
@@ -74,6 +76,8 @@ export async function startDemoBeat(): Promise<AudioSource> {
 	master.gain.value = 0.35;
 	master.connect(analyser);
 	analyser.connect(ctx.destination);
+	const tap = ctx.createMediaStreamDestination();
+	analyser.connect(tap);
 
 	const noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
 	const samples = noise.getChannelData(0);
@@ -151,6 +155,9 @@ export async function startDemoBeat(): Promise<AudioSource> {
 		kind: 'demo',
 		sampleRate: ctx.sampleRate,
 		binCount: analyser.frequencyBinCount,
+		stream() {
+			return tap.stream;
+		},
 		spectrum(into) {
 			analyser.getByteFrequencyData(into as Uint8Array<ArrayBuffer>);
 			return into;
