@@ -33,7 +33,10 @@ export interface Chord {
 	name: string;
 	/** Semitones above the key's root. */
 	rootOffset: number;
+	/** The triad, as semitones above the chord's root. */
 	intervals: number[];
+	/** The notes that colour it, the same way: a seventh, a ninth, a sixth, an eleventh. */
+	colour: number[];
 }
 
 export interface Scale {
@@ -45,18 +48,46 @@ export interface Scale {
 
 const minorTriad = [0, 3, 7];
 const majorTriad = [0, 4, 7];
+const chordOf = (
+	name: string,
+	rootOffset: number,
+	intervals: number[],
+	colour: number[]
+): Chord => ({
+	name,
+	rootOffset,
+	intervals,
+	colour
+});
 
-const MINOR_PROGRESSION: Chord[] = [
-	{ name: 'Am', rootOffset: 0, intervals: minorTriad },
-	{ name: 'F', rootOffset: -4, intervals: majorTriad },
-	{ name: 'C', rootOffset: 3, intervals: majorTriad },
-	{ name: 'G', rootOffset: -2, intervals: majorTriad }
+// Every chord uses only notes of the scales it is played under, so no melody note fights it.
+// A minor (A B C D E F G), for the minor pentatonic.
+const MINOR_PROGRESSION = [
+	chordOf('Am9', 0, minorTriad, [10, 14]),
+	chordOf('Fmaj9', -4, majorTriad, [11, 14]),
+	chordOf('Cmaj9', 3, majorTriad, [11, 14]),
+	chordOf('G6/9', -2, majorTriad, [9, 14])
 ];
-const MAJOR_PROGRESSION: Chord[] = [
-	{ name: 'A', rootOffset: 0, intervals: majorTriad },
-	{ name: 'E', rootOffset: 7, intervals: majorTriad },
-	{ name: 'F#m', rootOffset: 9, intervals: minorTriad },
-	{ name: 'D', rootOffset: 5, intervals: majorTriad }
+// A Dorian (A B C D E F# G): its own chords, because the F of A minor is not in it.
+const DORIAN_PROGRESSION = [
+	chordOf('Am9', 0, minorTriad, [10, 14]),
+	chordOf('Em7', -5, minorTriad, [10]),
+	chordOf('Cmaj9', 3, majorTriad, [11, 14]),
+	chordOf('D6/9', 5, majorTriad, [9, 14])
+];
+// A major (A B C# D E F# G#), for the major pentatonic.
+const MAJOR_PROGRESSION = [
+	chordOf('Amaj9', 0, majorTriad, [11, 14]),
+	chordOf('E6/9', -5, majorTriad, [9, 14]),
+	chordOf('F#m11', -3, minorTriad, [10, 17]),
+	chordOf('Dmaj9', 5, majorTriad, [11, 14])
+];
+// A Lydian (A B C# D# E F# G#): its own chords, because the D of A major is not in it.
+const LYDIAN_PROGRESSION = [
+	chordOf('Amaj9', 0, majorTriad, [11, 14]),
+	chordOf('B6/9', 2, majorTriad, [9, 14]),
+	chordOf('C#m9', 4, minorTriad, [10, 14]),
+	chordOf('B6/9', 2, majorTriad, [9, 14])
 ];
 
 /** The root of every scale is A. MIDI 45 is A2. */
@@ -69,8 +100,8 @@ export const OCTAVE_MAX = 1;
 export const SCALES: readonly Scale[] = [
 	{ name: 'Minor pentatonic', semis: [0, 3, 5, 7, 10], progression: MINOR_PROGRESSION },
 	{ name: 'Major pentatonic', semis: [0, 2, 4, 7, 9], progression: MAJOR_PROGRESSION },
-	{ name: 'Dorian', semis: [0, 2, 3, 5, 7, 9, 10], progression: MINOR_PROGRESSION },
-	{ name: 'Lydian', semis: [0, 2, 4, 6, 7, 9, 11], progression: MAJOR_PROGRESSION }
+	{ name: 'Dorian', semis: [0, 2, 3, 5, 7, 9, 10], progression: DORIAN_PROGRESSION },
+	{ name: 'Lydian', semis: [0, 2, 4, 6, 7, 9, 11], progression: LYDIAN_PROGRESSION }
 ];
 
 /** Number of melody notes the width of the screen is cut into: two octaves plus the top root. */

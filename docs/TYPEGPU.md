@@ -25,7 +25,10 @@ microphone, the camera picture, the demo beat and the sliders are in one closed 
 - `src/lib/typegpu/glyphs.ts`: a stroke font (digits and capitals) cut into equal pieces for the particles to write.
 - `src/lib/typegpu/testing/hand.ts`: a made-up hand for the tests. Excluded from coverage.
 - `src/lib/typegpu/handTracker.ts`: MediaPipe gesture recogniser (wasm + model served from `static/mediapipe`). Excluded from coverage.
-- `src/lib/typegpu/instrument.ts`: the WebAudio synth that plays a `PerformanceState`: a voice for each hand, pad, runs of notes, drums and bass that fill up with `energy`, bell, clap, echo, reverb. Excluded from coverage.
+- `src/lib/typegpu/arrangement.ts`: what the band plays on each sixteenth (no audio): the chord as the keys play it, the bass line, the drums by `energy`, the tune that plays with no hand in view, the swing.
+- `src/lib/typegpu/impulse.ts`: the room of the reverb, as numbers: early echoes and a wash that fades and gets duller.
+- `src/lib/typegpu/instrument.ts`: the WebAudio band that plays a `PerformanceState` and the rules of `arrangement.ts`. See "The sound". Excluded from coverage.
+- `scripts/typegpu/render-band.mjs`: renders the band to a WAV file faster than real time and measures it.
 - `src/lib/typegpu/recorder.ts`: canvas plus the page's sound to a video file with `MediaRecorder`. Excluded from coverage.
 - `src/lib/typegpu/color.ts`: reads a CSS `rgb()` string, for the backdrop of a recording.
 - `src/lib/typegpu/mediaErrors.ts`: permission errors turned into plain sentences.
@@ -75,9 +78,19 @@ hear now.** Fingers, gestures and letters are all read at the same time, so any 
 any other.
 
 **The music moves on by itself** (`harmonyAt(bar)`). The tempo is 110 bpm. A chord lasts two bars and
-the four chords of the scale go round (Am F C G in the minor scales, A E F#m D in the major ones).
-After eight chords the scale changes: minor pentatonic, Dorian, major pentatonic, Lydian, all in A,
-and then round again. So no gesture can put the music in a bad place.
+the four chords of the scale go round. After eight chords the scale changes: minor pentatonic, Dorian,
+major pentatonic, Lydian, all in A, and then round again. So no gesture can put the music in a bad
+place.
+
+Each scale has its own four chords, with sevenths and ninths, and every chord uses only notes of its
+scale (a test checks this):
+
+| Scale            | Chords                    |
+| ---------------- | ------------------------- |
+| Minor pentatonic | Am9, Fmaj9, Cmaj9, G6/9   |
+| Dorian           | Am9, Em7, Cmaj9, D6/9     |
+| Major pentatonic | Amaj9, E6/9, F#m11, Dmaj9 |
+| Lydian           | Amaj9, B6/9, C#m9, B6/9   |
 
 **Two hands are two voices.** The first hand (`lead` in the code) is the first one to come into view,
 and the second hand (`support`) is the one that joins it. The second plays an octave lower. A hand
@@ -102,8 +115,10 @@ unless it is a fist.
 
 **All the fingers together are the band.** `energy` follows the number of fingers that are up on both
 hands, out of ten. It rises in about a second and falls more slowly. The synth adds parts as it goes
-up: a long bass note, then the kick, a moving bass line, hats, the snare, and at the top an open hat.
-With no hand in view the band thins out to the pad and the long bass note, and the chords go on.
+up, and a part that has come in stays in: a long bass note, the kick (0.12), a moving bass line (0.2),
+hats and stabs on the keys (0.3), a rim click (0.4), the clap and snare (0.55), a bass line that drives
+(0.6), a shaker (0.65) and at the top an open hat (0.8). With no hand in view the band thins out to
+the pad, the keys and the long bass note, and it plays a tune of its own over them.
 
 **Two hands.**
 
@@ -187,9 +202,42 @@ something to write. The page decides where (`placeMarks`): a letter over its han
 the hand is high, and a typed letter in the middle.
 
 Hands also pull the particles directly. The synth feeds the same analyser as the microphone, so the
-particles react to what it plays. The kick drum ducks the melody, the chord and the bass for a moment
-(sidechain). To change a rule, change
-`performance.ts` and its tests; the page and the synth only read its state.
+particles react to what it plays. To change a rule, change `performance.ts` or `arrangement.ts` and
+its tests; the page and the synth only read them.
+
+### The sound
+
+`instrument.ts` builds the band from WebAudio nodes. Nothing is loaded: every sound is made in the
+browser.
+
+- **Keys**: an electric piano made with FM (a sine whose pitch is shaken by a second sine, hard at the
+  start of the note and then less). It rings each new chord and stabs off the beat once the band is in.
+- **Pad**: the same chord on detuned saws, a note to each side, through a low-pass and a chorus.
+- **Chord shape** (`voicing`): the chord without its root, each note at its one place in the octave
+  from G3. A note that two chords share stays where it is, so the chords lead into each other.
+- **Bass**: a sine with a filtered saw an octave over it. Only the root, its fifth and its octave.
+- **Drums**: made once at the start in an `OfflineAudioContext` (kick, clap, snare, two hats, shaker,
+  rim, and a hit for the changes of scale), then played as samples. Each hit has a small random change
+  of loudness and pitch. The last half bar of every eight is a roll on the snare.
+- **Voices**: one for each hand. Three saws a little out of tune, spread left to right, and a triangle
+  an octave under, through a low-pass. The vibrato comes in after a note has been held. The second
+  hand has a hollow tone, so two hands are two instruments.
+- **Plucks**: an FM mallet for the runs of notes and for the band's own tune. An FM bell for a pinch
+  and for a letter.
+- **Room and echo**: a convolution reverb (`roomImpulse`) with its low end cut, and an echo that goes
+  from side to side and loses its top on each trip. The off sixteenths are always a little late
+  (`GROOVE`), and later under the shaka.
+- **Mix**: the kick pushes the music and the bass down for a moment (sidechain). Then a compressor and
+  a limiter. The levels are in `MIX` and `DRUM_LEVEL` at the top of the file.
+
+The mix was set by measurement, because a session cannot listen. `scripts/typegpu/render-band.mjs`
+renders a scenario and prints its level and its octave bands. On 17 December 2026 the full mix read
+about -16 LUFS with no hand in view and -13.6 LUFS with the whole band, with no sample over full
+scale. Those numbers say the mix is balanced. They do not say it sounds good: that needs ears.
+
+Two things to know when you change it. The browser's `DynamicsCompressorNode` turns its own output up
+(about 6 dB at these settings), which `MAKEUP` takes back. And a drum made of square waves starts with
+a click that is its loudest sample, so a drum is given a short rise before it is set to its peak.
 
 The tracker needs `static/mediapipe/wasm`, which `scripts/sync-mediapipe.cjs` copies from `node_modules`
 (run by `predev` and `prebuild`). The model is committed. See `static/mediapipe/README.md`.

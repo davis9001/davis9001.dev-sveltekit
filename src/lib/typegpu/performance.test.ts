@@ -176,13 +176,24 @@ describe('harmonyAt: the music moves on by itself', () => {
 	it('starts on A minor in the minor pentatonic', () => {
 		const h = harmonyAt(0);
 		expect(h.scale).toBe(SCALES[0]);
-		expect(h.chord.name).toBe('Am');
+		expect(h.chord.name).toBe('Am9');
 		expect(h.notes).toEqual([KEY_ROOT, KEY_ROOT + 3, KEY_ROOT + 7]);
 	});
 
 	it('holds a chord for two bars, and goes round the four of the scale', () => {
 		const names = Array.from({ length: 10 }, (_, bar) => harmonyAt(bar).chord.name);
-		expect(names).toEqual(['Am', 'Am', 'F', 'F', 'C', 'C', 'G', 'G', 'Am', 'Am']);
+		expect(names).toEqual([
+			'Am9',
+			'Am9',
+			'Fmaj9',
+			'Fmaj9',
+			'Cmaj9',
+			'Cmaj9',
+			'G6/9',
+			'G6/9',
+			'Am9',
+			'Am9'
+		]);
 		expect(BARS_PER_CHORD).toBe(2);
 	});
 
@@ -249,7 +260,7 @@ describe('Performance: a hand is a voice', () => {
 		expect(state.volume).toBe(0.8);
 		expect(state.echo).toBe(0.25);
 		expect(state.bpm).toBe(BPM);
-		expect(state.chordName).toBe('Am');
+		expect(state.chordName).toBe('Am9');
 		expect(state.scaleName).toBe('Minor pentatonic');
 		expect(state.word).toBe('');
 		expect(state.marks).toEqual([]);
@@ -351,7 +362,7 @@ describe('Performance: a hand is a voice', () => {
 		const later = BARS_PER_CHORD * CHORDS_PER_SCALE + BARS_PER_CHORD;
 		const { state } = p.update(lead('Open_Palm', 1), 0, later);
 		expect(state.scaleName).toBe('Dorian');
-		expect(state.chordName).toBe('F');
+		expect(state.chordName).toBe('Em7');
 		expect(state.chord).toEqual(harmonyAt(later).notes);
 		expect(p.scale).toBe(SCALES[2]);
 		expect(state.voices.lead.lane).toBe(melodySteps(SCALES[2]) - 1);
