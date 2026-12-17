@@ -732,7 +732,7 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 			hueShift: spin,
 			count,
 			sizeScale: Math.pow(density, 0.22),
-			alphaScale: Math.pow(density, 0.75),
+			alphaScale: Math.pow(density, 0.62),
 			turbulence: controls.turbulence,
 			bound: d.vec2f(bound[0], bound[1]),
 			bloom: dark ? controls.glow : 0,
