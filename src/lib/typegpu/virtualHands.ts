@@ -3,25 +3,34 @@
  * played without a camera. It produces the same `Hands` the camera tracker does, so every rule and
  * combo in `performance.ts` works the same way.
  *
- *   Pointer down and drag     play: across = pitch, up-down = brightness
- *   Second finger (touch)     support hand: height = volume, across = echo
- *   Z (hold)   play           A (hold)   arpeggio        X  pluck       V  clap
+ *   Pointer down and drag     sing: across = pitch, up-down = brightness
+ *   Second finger (touch)     the second voice, an octave lower
+ *   Z (hold)   sing           A (hold)   arpeggio        X  pluck
  *   Left / Right  move one note           Up / Down  octave
- *   C  next chord    S  next scale    D  drums    [ and ]  tempo    L  loop
  *   Space  Drop      P  Prism         H  Hype     F (hold)  Freeze
  *   Up twice quickly is Rise, as with the real gesture.
  *
+ * Hype and Freeze show their gesture on both hands, as the rules ask. The keys of the band are
+ * handed over as commands (`takeCommands`), so they also work while the gestures rest:
+ *   C  next chord    S  next scale    D  drums    [ and ]  tempo    L  loop    V  clap
+ *
  * In the numbers mode the keys 1 to 9 and 0 (ten) hold that number, and a press on the field holds
  * the number of its place across: 1 on the left, 10 on the right.
- * In the letters mode every letter key holds its letter, Space is the space, Backspace clears the
- * word, and a press on the field holds the letter of its place across: A on the left, Z on the right.
+ * In the letters mode every letter key holds its letter, Space is the space, Backspace takes the
+ * last letter off, Escape clears the word, and a press on the field holds the letter of its place
+ * across: A on the left, Z on the right. A second finger spells a second letter.
  */
 import type { GestureName, Hand, Hands, Role } from './gestures';
 import type { HandShape } from './handshape';
-import type { HandMode } from './performance';
+import type { Action, HandMode } from './performance';
 
 /** Where the support hand sits when only the keyboard asks for it: volume and echo stay as they were. */
 export const SUPPORT_REST = { x: -0.6875, y: 0.412 };
+/**
+ * How far to the left of the first hand a borrowed second hand is put. At this distance the echo
+ * is what it is with one hand, so a key that shows both hands does not move the echo.
+ */
+export const BESIDE = 0.3 + (0.25 * 1.4) / 0.9;
 /** Seconds a tapped key holds its gesture. */
 export const PULSE_SECONDS = 0.1;
 /** A pulse is also held for this many reads, so a slow frame rate cannot skip it. */
@@ -37,18 +46,10 @@ interface Pulse {
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
-/** Keys that tap out one gesture, or a short run of them, on one hand. */
+/** Keys that tap out one gesture, or a short run of them, on one hand or on both. */
 const TAPS: Record<string, { role: Role; gestures: GestureName[] }[]> = {
-	KeyC: [{ role: 'lead', gestures: ['Victory'] }],
-	KeyS: [{ role: 'support', gestures: ['Victory'] }],
-	KeyD: [{ role: 'lead', gestures: ['ILoveYou'] }],
 	ArrowUp: [{ role: 'lead', gestures: ['Thumb_Up'] }],
 	ArrowDown: [{ role: 'lead', gestures: ['Thumb_Down'] }],
-	BracketRight: [{ role: 'support', gestures: ['Thumb_Up'] }],
-	Equal: [{ role: 'support', gestures: ['Thumb_Up'] }],
-	BracketLeft: [{ role: 'support', gestures: ['Thumb_Down'] }],
-	Minus: [{ role: 'support', gestures: ['Thumb_Down'] }],
-	KeyL: [{ role: 'support', gestures: ['Pointing_Up'] }],
 	Space: [{ role: 'lead', gestures: ['Closed_Fist', 'Open_Palm'] }],
 	KeyP: [{ role: 'lead', gestures: ['Pointing_Up', 'Victory', 'Open_Palm'] }],
 	KeyH: [
@@ -57,7 +58,23 @@ const TAPS: Record<string, { role: Role; gestures: GestureName[] }[]> = {
 	]
 };
 const HOLDS = new Set(['KeyZ', 'KeyA', 'KeyF']);
-const CLEARS = new Set(['Backspace', 'Delete', 'Escape']);
+/**
+ * What a key asks for directly: an action for `Performance.press`. The keys of the band are
+ * commands, so they work in every mode: in the numbers and letters modes the gestures rest.
+ */
+export type Command = Action;
+const BAND_KEYS: Record<string, Command> = {
+	KeyC: 'chord',
+	KeyS: 'scale',
+	KeyD: 'drums',
+	KeyL: 'loop',
+	KeyV: 'clap',
+	BracketRight: 'faster',
+	Equal: 'faster',
+	BracketLeft: 'slower',
+	Minus: 'slower'
+};
+const WORD_KEYS: Record<string, Command> = { Backspace: 'erase', Delete: 'clear', Escape: 'clear' };
 
 /** The number a digit key stands for. The 0 key is ten. */
 export function digitOf(code: string): number | null {
@@ -88,6 +105,14 @@ export class VirtualHands {
 	private mode: HandMode = 'gestures';
 	/** Number or letter keys that are down, oldest first. The newest one shows. */
 	private signs: string[] = [];
+	private commands: Command[] = [];
+
+	/** The commands the keys gave since the last call. */
+	takeCommands(): Command[] {
+		const out = this.commands;
+		this.commands = [];
+		return out;
+	}
 
 	/** What the hands mean: see `Performance.setMode`. */
 	setMode(mode: HandMode): void {
@@ -147,11 +172,13 @@ export class VirtualHands {
 			}
 			return true;
 		}
-		if (letters && CLEARS.has(code)) {
-			if (!repeat) {
-				this.wake();
-				this.push('support', 'Closed_Fist', false);
-			}
+		if (letters && WORD_KEYS[code]) {
+			// Backspace repeats while it is held, as in a text field.
+			if (!repeat || code === 'Backspace') this.commands.push(WORD_KEYS[code]);
+			return true;
+		}
+		if (BAND_KEYS[code]) {
+			if (!repeat) this.commands.push(BAND_KEYS[code]);
 			return true;
 		}
 		if (code === 'ArrowLeft' || code === 'ArrowRight') {
@@ -164,7 +191,7 @@ export class VirtualHands {
 			this.held.add(code);
 			return true;
 		}
-		const pinch = code === 'KeyX' ? 'lead' : code === 'KeyV' ? 'support' : null;
+		const pinch = code === 'KeyX' ? 'lead' : null;
 		const taps = TAPS[code];
 		if (!pinch && !taps) return false;
 		if (repeat) return true;
@@ -185,6 +212,7 @@ export class VirtualHands {
 		this.hoverAt = null;
 		this.held.clear();
 		this.signs = [];
+		this.commands = [];
 		this.queues = { lead: [], support: [] };
 		this.keyboard = false;
 	}
@@ -226,20 +254,31 @@ export class VirtualHands {
 
 		let support: Hand | null = null;
 		if (supportAt || supportPulse || (freeze && lead)) {
-			const at = supportAt ?? SUPPORT_REST;
+			// Beside the first hand, on the side that has room.
+			const beside = leadAt
+				? { x: leadAt.x + (leadAt.x - BESIDE >= -1 ? -BESIDE : BESIDE), y: leadAt.y }
+				: SUPPORT_REST;
+			const at = supportAt ?? beside;
 			let gesture: GestureName = 'None';
 			if (supportPulse?.gesture) gesture = supportPulse.gesture;
 			else if (freeze) gesture = 'Closed_Fist';
 			else if (supportAt) gesture = 'Open_Palm';
-			support = { gesture, x: at.x, y: at.y, pinch: !!supportPulse?.pinch };
+			support = {
+				gesture,
+				x: at.x,
+				y: at.y,
+				pinch: !!supportPulse?.pinch,
+				// A second finger spells too. A number is one number, so it stays with the first finger.
+				shape: this.mode === 'letters' ? this.shape(supportAt, false) : undefined
+			};
 		}
 		return { lead, support };
 	}
 
-	/** The number or letter the lead hand shows: from the newest key, or else from a press on the field. */
-	private shape(press: { x: number; y: number } | null): HandShape | null | undefined {
+	/** The number or letter a hand shows: from the newest key, or else from a press on the field. */
+	private shape(press: { x: number; y: number } | null, keys = true): HandShape | null | undefined {
 		if (this.mode === 'gestures') return undefined;
-		const code = this.signs[this.signs.length - 1];
+		const code = keys ? this.signs[this.signs.length - 1] : undefined;
 		const across = press ? clamp((press.x + 1) / 2, 0, 0.9999) : 0;
 		if (this.mode === 'numbers') {
 			const n = code ? digitOf(code) : press ? Math.floor(across * 10) + 1 : null;

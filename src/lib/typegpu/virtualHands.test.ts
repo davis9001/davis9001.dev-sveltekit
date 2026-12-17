@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import type { GestureName, Hands } from './gestures';
 import { Performance, type PerformanceEvent } from './performance';
-import { PULSE_SECONDS, SUPPORT_REST, VirtualHands, digitOf } from './virtualHands';
+import { BESIDE, PULSE_SECONDS, SUPPORT_REST, VirtualHands, digitOf } from './virtualHands';
 
 /** Reads the hands every 1/60 s for `seconds`, starting at `from`. */
 function watch(v: VirtualHands, seconds: number, from = 0): { frames: Hands[]; t: number } {
@@ -27,15 +27,19 @@ const leadGestures = (frames: Hands[]) => {
 function perform(v: VirtualHands, p: Performance, seconds: number, from = 0) {
 	const events: PerformanceEvent[] = [];
 	let t = from;
-	const first = p.update(v.hands(t), t);
-	events.push(...first.events);
-	let state = first.state;
-	for (let i = 0; i < Math.round(seconds * 60); i++) {
-		t += 1 / 60;
+	// As the page does: the hands go through the rules, then the commands of the keys.
+	const step = () => {
 		const r = p.update(v.hands(t), t);
 		events.push(...r.events);
-		state = r.state;
+		for (const command of v.takeCommands()) events.push(...p.press(command));
+		return r.state;
+	};
+	let state = step();
+	for (let i = 0; i < Math.round(seconds * 60); i++) {
+		t += 1 / 60;
+		step();
 	}
+	state = p.update(v.hands(t), t).state;
 	return { events, state, t };
 }
 
@@ -189,7 +193,8 @@ describe('VirtualHands: keys', () => {
 		v.keyDown('KeyF', true);
 		const h = v.hands(0);
 		expect(h.lead?.gesture).toBe('Closed_Fist');
-		expect(h.support).toMatchObject({ gesture: 'Closed_Fist', ...SUPPORT_REST });
+		expect(h.support).toMatchObject({ gesture: 'Closed_Fist', y: h.lead!.y });
+		expect(Math.abs(h.lead!.x - h.support!.x)).toBeCloseTo(BESIDE, 6);
 		v.keyUp('KeyF');
 		v.keyUp('KeyA');
 		expect(v.hands(0)).toMatchObject({ lead: { gesture: 'None' }, support: null });
@@ -198,10 +203,10 @@ describe('VirtualHands: keys', () => {
 	it('taps a gesture for a moment and then lets go', () => {
 		const v = new VirtualHands();
 		v.hover(0, 0);
-		v.keyDown('KeyC');
+		v.keyDown('ArrowUp');
 		const { frames } = watch(v, 0.5);
-		expect(leadGestures(frames)).toEqual(['Victory', 'None']);
-		const held = frames.filter((f) => f.lead?.gesture === 'Victory').length / 60;
+		expect(leadGestures(frames)).toEqual(['Thumb_Up', 'None']);
+		const held = frames.filter((f) => f.lead?.gesture === 'Thumb_Up').length / 60;
 		expect(held).toBeGreaterThanOrEqual(PULSE_SECONDS - 0.02);
 		expect(held).toBeLessThan(PULSE_SECONDS + 0.05);
 	});
@@ -209,18 +214,18 @@ describe('VirtualHands: keys', () => {
 	it('shows a tap for at least two reads, however slow the frames are', () => {
 		const v = new VirtualHands();
 		v.hover(0, 0);
-		v.keyDown('KeyC');
-		expect(v.hands(0).lead?.gesture).toBe('Victory');
-		expect(v.hands(5).lead?.gesture).toBe('Victory');
+		v.keyDown('ArrowUp');
+		expect(v.hands(0).lead?.gesture).toBe('Thumb_Up');
+		expect(v.hands(5).lead?.gesture).toBe('Thumb_Up');
 		expect(v.hands(10).lead?.gesture).toBe('None');
 	});
 
 	it('ignores the repeats of a held tap key', () => {
 		const v = new VirtualHands();
 		v.hover(0, 0);
-		v.keyDown('KeyC');
-		for (let i = 0; i < 20; i++) expect(v.keyDown('KeyC', true)).toBe(true);
-		expect(leadGestures(watch(v, 1).frames)).toEqual(['Victory', 'None']);
+		v.keyDown('ArrowUp');
+		for (let i = 0; i < 20; i++) expect(v.keyDown('ArrowUp', true)).toBe(true);
+		expect(leadGestures(watch(v, 1).frames)).toEqual(['Thumb_Up', 'None']);
 	});
 
 	it('puts a gap between two taps of the same key, so both are seen', () => {
@@ -243,32 +248,77 @@ describe('VirtualHands: keys', () => {
 		]);
 	});
 
-	it('brings in the support hand for a support key, at rest, and takes it away again', () => {
+	it('brings in the second hand for a key of both hands, beside the first, and takes it away again', () => {
 		const v = new VirtualHands();
-		v.hover(0.3, 0);
-		v.keyDown('KeyS');
+		v.hover(0.3, 0.2);
+		v.keyDown('KeyH');
 		const first = v.hands(0);
-		expect(first.support).toEqual({ gesture: 'Victory', ...SUPPORT_REST, pinch: false });
-		expect(first.lead?.gesture).toBe('None');
+		expect(first.support).toEqual({
+			gesture: 'ILoveYou',
+			x: 0.3 - BESIDE,
+			y: 0.2,
+			pinch: false,
+			shape: undefined
+		});
+		expect(first.lead?.gesture).toBe('ILoveYou');
 		expect(watch(v, 0.5).frames.at(-1)!.support).toBeNull();
 	});
 
-	it('pinches with X on the lead and V on the support', () => {
+	it('puts the borrowed hand on the side that has room', () => {
+		const v = new VirtualHands();
+		v.hover(-0.9, 0);
+		v.keyDown('KeyF');
+		expect(v.hands(0).support?.x).toBeCloseTo(-0.9 + BESIDE, 6);
+	});
+
+	it('rests the second hand at its own place when there is no first hand', () => {
+		const v = new VirtualHands();
+		v.keyDown('KeyH');
+		v.hover(0, 0);
+		v.leave();
+		expect(v.hands(0).lead).toBeNull();
+		expect(v.hands(0).support).toMatchObject(SUPPORT_REST);
+	});
+
+	it('pinches with X', () => {
 		const v = new VirtualHands();
 		v.hover(0.3, 0);
 		v.keyDown('KeyX');
 		expect(v.hands(0).lead).toMatchObject({ gesture: 'None', pinch: true });
-		v.keyDown('KeyV');
-		expect(v.hands(0.01).support).toMatchObject({ gesture: 'None', pinch: true });
 		const { frames } = watch(v, 0.5, 0.01);
 		expect(frames.at(-1)).toMatchObject({ lead: { pinch: false }, support: null });
+	});
+
+	it('hands the keys of the band over as commands, once per press', () => {
+		const v = new VirtualHands();
+		const keys = {
+			KeyC: 'chord',
+			KeyS: 'scale',
+			KeyD: 'drums',
+			KeyL: 'loop',
+			KeyV: 'clap',
+			BracketRight: 'faster',
+			Equal: 'faster',
+			BracketLeft: 'slower',
+			Minus: 'slower'
+		};
+		for (const [code, command] of Object.entries(keys)) {
+			expect(v.keyDown(code)).toBe(true);
+			expect(v.keyDown(code, true)).toBe(true);
+			expect(v.takeCommands()).toEqual([command]);
+			expect(v.takeCommands()).toEqual([]);
+		}
+		expect(v.hands(0)).toEqual({ lead: null, support: null });
+		v.keyDown('KeyC');
+		v.reset();
+		expect(v.takeCommands()).toEqual([]);
 	});
 
 	it('lets go of everything on reset', () => {
 		const v = new VirtualHands();
 		v.pointerDown(1, 0, 0);
 		v.keyDown('KeyF');
-		v.keyDown('KeyC');
+		v.keyDown('ArrowUp');
 		v.reset();
 		expect(v.hands(0)).toEqual({ lead: null, support: null });
 		v.hover(0, 0);
@@ -298,7 +348,7 @@ describe('VirtualHands through the rules of the instrument', () => {
 		};
 		expect(types(press('KeyC').events)).toEqual(['chord']);
 		expect(press('KeyS').state.scaleName).toBe('Major pentatonic');
-		expect(press('ArrowDown').state.octave).toBe(-1);
+		expect(press('ArrowDown').state.voices.lead.octave).toBe(-1);
 		expect(press('BracketRight').state.bpm).toBe(120);
 		expect(press('Minus').state.bpm).toBe(110);
 		expect(press('KeyD').state.drums).toBe(true);
@@ -339,13 +389,23 @@ describe('VirtualHands through the rules of the instrument', () => {
 		expect(r.state.swell).toBeGreaterThan(0.5);
 	});
 
-	it('leaves the volume and the echo alone when a key borrows the support hand', () => {
+	it('leaves the echo alone when a key borrows the second hand, and does not clap', () => {
 		const { v, p } = setup();
 		const before = perform(v, p, 0.1).state;
-		v.keyDown('KeyS');
-		const during = p.update(v.hands(0.2), 0.2).state;
-		expect(during.volume).toBeCloseTo(before.volume, 2);
-		expect(during.echo).toBeCloseTo(before.echo, 2);
+		v.keyDown('KeyH');
+		const during = p.update(v.hands(0.2), 0.2);
+		expect(during.state.voices.support.present).toBe(true);
+		expect(during.state.echo).toBeCloseTo(before.echo, 6);
+		expect(types(perform(v, p, 1, 0.2).events)).not.toContain('clap');
+	});
+
+	it('plays a second voice under a second finger', () => {
+		const { v, p } = setup();
+		v.pointerDown(1, 0.8, 0);
+		v.pointerDown(2, -0.2, 0.5);
+		const { voices } = perform(v, p, 0.2).state;
+		expect(voices.lead.gate && voices.support.gate).toBe(true);
+		expect(voices.support.note).toBeLessThan(voices.lead.note);
 	});
 
 	it('never puts a hand outside the field, whatever is pressed', () => {
@@ -361,6 +421,11 @@ describe('VirtualHands through the rules of the instrument', () => {
 				kind: fc.constant('key' as const),
 				code: fc.constantFrom('KeyZ', 'KeyF', 'KeyC', 'KeyX', 'ArrowLeft', 'ArrowRight', 'KeyH')
 			}),
+			fc.record({
+				kind: fc.constant('hover' as const),
+				x: fc.double({ min: -3, max: 3, noNaN: true }),
+				y: fc.double({ min: -3, max: 3, noNaN: true })
+			}),
 			fc.record({ kind: fc.constant('leave' as const) })
 		);
 		fc.assert(
@@ -371,6 +436,7 @@ describe('VirtualHands through the rules of the instrument', () => {
 					if (a.kind === 'down') v.pointerDown(a.id, a.x, a.y);
 					else if (a.kind === 'up') v.pointerUp(a.id);
 					else if (a.kind === 'key') v.keyDown(a.code);
+					else if (a.kind === 'hover') v.hover(a.x, a.y);
 					else v.leave();
 					t += 0.016;
 					const h = v.hands(t);
@@ -460,10 +526,10 @@ describe('VirtualHands: numbers mode', () => {
 		v.keyDown('Digit4');
 		const r = perform(v, p, 0.5);
 		expect(r.events.filter((e) => e.type === 'number').map((e) => e.label)).toEqual(['4']);
-		expect(r.state.glyph).toBe('4');
-		expect(r.state.gate).toBe(true);
+		expect(r.state.marks).toEqual([{ text: '4', by: 'lead' }]);
+		expect(r.state.voices.lead.gate).toBe(true);
 		v.keyUp('Digit4');
-		expect(perform(v, p, 0.5, r.t).state.gate).toBe(false);
+		expect(perform(v, p, 0.5, r.t).state.voices.lead.gate).toBe(false);
 	});
 
 	it('shows the number of the last key pressed, whatever is typed', () => {
@@ -538,20 +604,48 @@ describe('VirtualHands: letters mode', () => {
 			({ t } = perform(v, p, 0.5, t));
 		}
 		expect(perform(v, p, 0.1, t).state.word).toBe('HI J');
-		for (const code of ['Backspace', 'Delete', 'Escape']) expect(v.keyDown(code, true)).toBe(true);
-		expect(perform(v, p, 0.3, t).state.word).toBe('HI J');
+		// Backspace takes one character off, and repeats while it is held. Escape and Delete clear.
 		expect(v.keyDown('Backspace')).toBe(true);
-		const r = perform(v, p, 0.3, t);
-		expect(r.events.filter((e) => e.type === 'word').map((e) => e.label)).toEqual(['Cleared']);
-		expect(r.state.word).toBe('');
+		expect(v.keyDown('Backspace', true)).toBe(true);
+		const erased = perform(v, p, 0.3, t);
+		expect(erased.events.filter((e) => e.type === 'word').map((e) => e.label)).toEqual([
+			'Erased',
+			'Erased'
+		]);
+		expect(erased.state.word).toBe('HI');
+		expect(v.keyDown('Escape', true)).toBe(true);
+		expect(perform(v, p, 0.1, t).state.word).toBe('HI');
+		expect(v.keyDown('Delete')).toBe(true);
+		const cleared = perform(v, p, 0.3, t);
+		expect(cleared.events.map((e) => e.label)).toEqual(['Cleared']);
+		expect(cleared.state.word).toBe('');
+		expect(v.keyDown('Escape')).toBe(true);
+		expect(perform(v, p, 0.3, t).events).toEqual([]);
 	});
 
-	it('keeps the tempo keys, which are the support hand', () => {
+	it('spells a second letter under a second finger, by its place across', () => {
+		const v = letters();
+		v.pointerDown(1, 0.99, 0);
+		v.pointerDown(2, -0.99, 0);
+		const h = v.hands(0);
+		expect(h.lead?.shape?.letter).toBe('Z');
+		expect(h.support?.shape?.letter).toBe('A');
+		// A key is one letter: it does not put its letter on the second finger too.
+		v.keyDown('KeyQ');
+		expect(v.hands(0).lead?.shape?.letter).toBe('Q');
+		expect(v.hands(0).support?.shape?.letter).toBe('A');
+	});
+
+	it('keeps the tempo keys, and the band keys in the numbers mode', () => {
 		const v = letters();
 		const p = new Performance();
 		p.setMode('letters');
 		expect(v.keyDown('BracketRight')).toBe(true);
 		expect(perform(v, p, 0.5).state.bpm).toBe(120);
+		v.setMode('numbers');
+		p.setMode('numbers');
+		v.keyDown('KeyS');
+		expect(perform(v, p, 0.5, 5).state.scaleName).toBe('Major pentatonic');
 	});
 
 	it('does not clear with Backspace in the other modes', () => {

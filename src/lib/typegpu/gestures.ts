@@ -121,8 +121,9 @@ export function pinchGap(points: readonly { x: number; y: number }[]): number | 
 }
 
 /**
- * The hand on the right of the screen leads (it plays the melody); a second hand on the left
- * supports (volume, echo, key and tempo). A single hand always leads.
+ * Roles for hands that come into view together: the one on the right of the screen is the first
+ * hand (`lead`, the higher voice) and the one on the left is the second (`support`, the lower
+ * voice). A single hand leads.
  */
 export function assignRoles(raw: readonly RawHand[]): {
 	lead: RawHand | null;
@@ -133,6 +134,35 @@ export function assignRoles(raw: readonly RawHand[]): {
 	if (best.length === 1) return { lead: best[0], support: null };
 	const [left, right] = best[0].x <= best[1].x ? [best[0], best[1]] : [best[1], best[0]];
 	return { lead: right, support: left };
+}
+
+/**
+ * The same, but a hand that is in view keeps its role: `known` is where the hand of each role was
+ * last. So the first hand to come into view leads for as long as it stays, and a hand that joins
+ * it is the second hand, on whichever side it comes in. Only two hands that come into view in the
+ * same frame are told apart by their side.
+ */
+export function keepRoles(
+	raw: readonly RawHand[],
+	known: Record<Role, { x: number; y: number } | null>
+): { lead: RawHand | null; support: RawHand | null } {
+	const best = [...raw].sort((a, b) => b.score - a.score).slice(0, 2);
+	const { lead, support } = known;
+	if (best.length === 0 || (!lead && !support)) return assignRoles(best);
+	const far = (hand: RawHand, at: { x: number; y: number }) =>
+		Math.hypot(hand.x - at.x, hand.y - at.y);
+	const [a, b] = best;
+	if (lead && support) {
+		if (!b)
+			return far(a, lead) <= far(a, support)
+				? { lead: a, support: null }
+				: { lead: null, support: a };
+		const straight = far(a, lead) + far(b, support) <= far(b, lead) + far(a, support);
+		return straight ? { lead: a, support: b } : { lead: b, support: a };
+	}
+	const at = (lead ?? support) as { x: number; y: number };
+	const [same, other] = !b || far(a, at) <= far(b, at) ? [a, b ?? null] : [b, a];
+	return lead ? { lead: same, support: other } : { lead: other, support: same };
 }
 
 /** Holds a value until a new one has been seen a few frames in a row. */
@@ -198,12 +228,18 @@ export class HandStabilizer {
 		this.follow = clamp(options.follow ?? 0.55, 0.01, 1);
 	}
 
+	/** Which of the hands last given to `update` has each role: its place in that list, or null. */
+	indexes: Record<Role, number | null> = { lead: null, support: null };
+
 	reset(): void {
 		this.slots = { lead: null, support: null };
+		this.indexes = { lead: null, support: null };
 	}
 
 	update(raw: readonly RawHand[]): Hands {
-		const roles = assignRoles(raw);
+		const roles = keepRoles(raw, this.slots);
+		const indexOf = (hand: RawHand | null) => (hand ? raw.indexOf(hand) : null);
+		this.indexes = { lead: indexOf(roles.lead), support: indexOf(roles.support) };
 		return {
 			lead: this.step('lead', roles.lead),
 			support: this.step('support', roles.support)

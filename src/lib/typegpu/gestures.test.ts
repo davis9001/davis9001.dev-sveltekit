@@ -7,6 +7,7 @@ import {
 	PINCH_ON,
 	assignRoles,
 	isGesture,
+	keepRoles,
 	pinchGap,
 	videoToScreen,
 	type RawHand
@@ -106,7 +107,116 @@ describe('assignRoles', () => {
 	});
 });
 
+describe('keepRoles', () => {
+	const at = (x: number, y = 0) => ({ x, y });
+	const nobody = { lead: null, support: null };
+
+	it('is the same as assignRoles when no hand is known', () => {
+		const hands = [raw('None', -0.5), raw('None', 0.5)];
+		expect(keepRoles(hands, nobody)).toEqual(assignRoles(hands));
+		expect(keepRoles([], nobody)).toEqual(nobody);
+		expect(keepRoles([], { lead: at(0), support: at(1) })).toEqual(nobody);
+	});
+
+	it('makes a hand that joins the second hand, on whichever side it comes in', () => {
+		const first = raw('None', -0.3);
+		for (const x of [-0.9, 0.9]) {
+			const second = raw('None', x);
+			expect(keepRoles([second, first], { lead: at(-0.3), support: null })).toEqual({
+				lead: first,
+				support: second
+			});
+		}
+	});
+
+	it('keeps the second hand the second hand when the first one leaves, and when one comes back', () => {
+		const second = raw('None', -0.5);
+		const known = { lead: null, support: at(-0.5) };
+		expect(keepRoles([second], known)).toEqual({ lead: null, support: second });
+		const back = raw('None', 0.4);
+		expect(keepRoles([back, second], known)).toEqual({ lead: back, support: second });
+		expect(keepRoles([second, back], known)).toEqual({ lead: back, support: second });
+	});
+
+	it('keeps one hand the first hand', () => {
+		const hand = raw('None', 0.2);
+		expect(keepRoles([hand], { lead: at(0.3), support: null })).toEqual({
+			lead: hand,
+			support: null
+		});
+	});
+
+	it('follows two hands that cross over', () => {
+		const a = raw('None', -0.1);
+		const b = raw('None', 0.1);
+		// The first hand was on the right and has moved to the left of the second.
+		expect(keepRoles([a, b], { lead: at(0), support: at(0.2) })).toEqual({ lead: a, support: b });
+		expect(keepRoles([a, b], { lead: at(0.2), support: at(-0.2) })).toEqual({
+			lead: b,
+			support: a
+		});
+	});
+
+	it('gives a single hand to the nearer of two known places', () => {
+		const hand = raw('None', 0.4);
+		const known = { lead: at(0.5), support: at(-0.5) };
+		expect(keepRoles([hand], known)).toEqual({ lead: hand, support: null });
+		expect(keepRoles([raw('None', -0.4)], known).lead).toBeNull();
+	});
+
+	it('property: uses each hand once, and never leaves a seen hand without a role', () => {
+		const point = fc.record({
+			x: fc.double({ min: -1, max: 1, noNaN: true }),
+			y: fc.double({ min: -1, max: 1, noNaN: true })
+		});
+		fc.assert(
+			fc.property(
+				fc.array(point, { maxLength: 3 }),
+				fc.option(point, { nil: null }),
+				fc.option(point, { nil: null }),
+				(points, lead, support) => {
+					const hands = points.map((p, i) => raw('None', p.x, p.y, 0.9 - i * 0.1));
+					const roles = keepRoles(hands, { lead, support });
+					const given = [roles.lead, roles.support].filter((h) => h !== null);
+					expect(given).toHaveLength(Math.min(hands.length, 2));
+					expect(new Set(given).size).toBe(given.length);
+					for (const h of given) expect(hands.slice(0, 2)).toContain(h);
+				}
+			)
+		);
+	});
+
+	it('property: two hands that move a little keep their roles', () => {
+		const coord = fc.double({ min: -1, max: 1, noNaN: true });
+		const nudge = fc.double({ min: -0.05, max: 0.05, noNaN: true });
+		fc.assert(
+			fc.property(coord, coord, coord, coord, nudge, nudge, (ax, ay, bx, by, dx, dy) => {
+				fc.pre(Math.hypot(ax - bx, ay - by) > 0.3);
+				const a = raw('None', ax + dx, ay + dy);
+				const b = raw('None', bx - dx, by - dy);
+				expect(keepRoles([b, a], { lead: at(ax, ay), support: at(bx, by) })).toEqual({
+					lead: a,
+					support: b
+				});
+			})
+		);
+	});
+});
+
 describe('HandStabilizer', () => {
+	it('keeps the first hand the first hand when a second one comes in on its right', () => {
+		const s = new HandStabilizer({ confirmFrames: 1, follow: 1 });
+		s.update([raw('Open_Palm', -0.2)]);
+		expect(s.indexes).toEqual({ lead: 0, support: null });
+		const hands = s.update([raw('Victory', 0.7), raw('Open_Palm', -0.2)]);
+		expect(hands.lead).toMatchObject({ gesture: 'Open_Palm', x: -0.2 });
+		expect(hands.support).toMatchObject({ gesture: 'Victory', x: 0.7 });
+		// Which of the hands it was given has each role: the page pairs the landmarks with it.
+		expect(s.indexes).toEqual({ lead: 1, support: 0 });
+		s.reset();
+		expect(s.indexes).toEqual({ lead: null, support: null });
+	});
+
 	it('needs a gesture to hold before it counts', () => {
 		const s = new HandStabilizer({ confirmFrames: 3 });
 		expect(s.update([raw('Open_Palm')]).lead?.gesture).toBe('None');

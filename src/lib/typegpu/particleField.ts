@@ -69,6 +69,20 @@ export interface FieldEffects {
 	warp?: number;
 }
 
+/** Something for the particles to write. */
+export interface GlyphMark {
+	text: string;
+	/** Where its middle is, in -1..1 on both axes. */
+	x: number;
+	y: number;
+	/** How tall it is, in the same units (the field is 2 tall). */
+	height: number;
+	/** Whose it is. It takes that hand's colour: cool for the second hand, warm for the first. */
+	by: 'support' | 'lead' | 'both';
+}
+/** The second hand, the first hand, and both: the order of the slots in the engine. */
+const MARK_SLOTS = ['support', 'lead', 'both'] as const;
+
 export interface ParticleField {
 	/** Where the particles are pulled to, in -1..1 on both axes. */
 	setTarget(x: number, y: number): void;
@@ -79,15 +93,16 @@ export interface ParticleField {
 	/** Up to two hands that pull the particles. */
 	setHands(hands: HandPull[]): void;
 	/**
-	 * Up to two hands as their 21 landmarks each, in -1..1. A share of the particles leaves the
+	 * The second hand and the first hand, in that order, as their 21 landmarks each in -1..1, or
+	 * null for a hand that is not there. A share of the particles leaves the
 	 * field and draws them: fingers, joints and palm.
 	 */
-	setSkeletons(hands: readonly (readonly FieldPoint[])[]): void;
+	setSkeletons(hands: readonly (readonly FieldPoint[] | null | undefined)[]): void;
 	/**
-	 * A number or a letter for a quarter of the particles to write in the middle of the field, or an
-	 * empty string to let them go.
+	 * Up to three things for the particles to write, each in its own place: one for the second hand,
+	 * one for the first hand, and one for both. An empty list lets the particles go.
 	 */
-	setGlyph(text: string): void;
+	setGlyphs(marks: readonly GlyphMark[]): void;
 	/** How many particles to run, up to `MAX_PARTICLES`. */
 	setCount(count: number): void;
 	readonly count: number;
@@ -158,7 +173,7 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		// 0..1 for each of the two hand skeletons: is it there to be drawn.
 		bound: d.vec2f,
 		// 1 while there is a number or a letter to write.
-		glyph: d.f32,
+		glyph: d.vec3f,
 		// Glow and kaleidoscope.
 		bloom: d.f32,
 		mirror: d.f32,
@@ -171,7 +186,7 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 	// The landmarks of hand A in xy and of hand B in zw, in field units.
 	const Skeleton = d.struct({ joints: d.arrayOf(d.vec4f, JOINTS) });
 	// The lines of the number or letter to write: one end in xy, the other in zw, in field units.
-	const Glyph = d.struct({ pieces: d.arrayOf(d.vec4f, GLYPH_PIECES) });
+	const Glyph = d.struct({ pieces: d.arrayOf(d.vec4f, GLYPH_PIECES * MARK_SLOTS.length) });
 
 	const particleBuffer = root.createBuffer(d.arrayOf(Particle, MAX_PARTICLES)).$usage('storage');
 	const simulated = particleBuffer.as('mutable');
@@ -229,8 +244,17 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		if (slot === 4 && params.$.bound.y > 0.5) {
 			hand = 2;
 		}
-		if (slot % 4 === 2 && params.$.glyph > 0.5) {
-			hand = 3;
+		if (slot % 4 === 2) {
+			const mark = std.intdiv(index, 4) % 3;
+			if (mark === 0 && params.$.glyph.x > 0.5) {
+				hand = 3;
+			}
+			if (mark === 1 && params.$.glyph.y > 0.5) {
+				hand = 4;
+			}
+			if (mark === 2 && params.$.glyph.z > 0.5) {
+				hand = 5;
+			}
 		}
 		return hand;
 	};
@@ -264,13 +288,14 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		const hand = handOf(gid.x);
 		let free = d.f32(1);
 		let grip = d.f32(0);
-		if (hand === 3) {
+		if (hand >= 3) {
 			// A particle of the writing: its own piece of a line, and its own place along it.
-			const which = d.u32(std.floor(hash(idx * 0.731 + 3.1) * GLYPH_PIECES));
+			const which =
+				(hand - 3) * GLYPH_PIECES + d.u32(std.floor(hash(idx * 0.731 + 3.1) * GLYPH_PIECES));
 			const piece = glyph.$.pieces[which];
 			const along = hash(idx * 1.913 + 7.7);
-			const tx = std.mix(piece.x, piece.z, along) + (hash(idx * 3.119 + 5.9) - 0.5) * 0.035;
-			const ty = std.mix(piece.y, piece.w, along) + (hash(idx * 2.377 + 1.3) - 0.5) * 0.035;
+			const tx = std.mix(piece.x, piece.z, along) + (hash(idx * 3.119 + 5.9) - 0.5) * 0.028;
+			const ty = std.mix(piece.y, piece.w, along) + (hash(idx * 2.377 + 1.3) - 0.5) * 0.028;
 			vx += (tx - p.pos.x) * 200 * dt;
 			vy += (ty - p.pos.y) * 200 * dt;
 			free = 0.1;
@@ -419,9 +444,18 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 				const speed = std.length(p.vel);
 				const kind = handOf(iid);
 				const held = std.min(d.f32(kind), 1);
+				// Whose particle it is: 0 for the second hand and its writing, 1 for the first hand and
+				// its writing, and half way for what both hands write together.
 				let written = d.f32(0);
-				if (kind === 3) {
+				let side = d.f32(0);
+				if (kind === 2 || kind === 4) {
+					side = 1;
+				}
+				if (kind >= 3) {
 					written = 1;
+				}
+				if (kind === 5) {
+					side = 0.5;
 				}
 				const half =
 					params.$.size *
@@ -455,12 +489,13 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 					),
 					held,
 					written,
+					side,
 					// A streak covers more of the screen, so each part of it is dimmer by as much.
 					thin: 1 / stretch,
 					seen
 				};
 			},
-			fragment: ({ uv, speed, tint, ring, held, written, thin, seen }) => {
+			fragment: ({ uv, speed, tint, ring, held, written, side, thin, seen }) => {
 				'use gpu';
 				const d2 = uv.x * uv.x + uv.y * uv.y;
 				const soft = 1 - std.smoothstep(0, 1, d2);
@@ -477,12 +512,15 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 				const vivid = std.mul(wheel, std.mix(0.78, 1, dark));
 				let rgb = std.mix(plain, vivid, params.$.vivid);
 				rgb = std.mix(rgb, std.mix(seen.xyz, rgb, 0.25), std.clamp(seen.w, 0, 1));
-				// The particles of a hand are lit warm, so the hand stands out of the field.
-				const skin = std.mix(d.vec3f(0.45, 0.12, 0.02), d.vec3f(1, 0.86, 0.62), dark);
-				rgb = std.mix(rgb, skin, held * 0.7);
-				// The writing is lit plain: near white on a dark page, near black on a light one.
-				const ink = std.mix(d.vec3f(0.08, 0.04, 0.2), d.vec3f(1, 1, 1), dark);
-				rgb = std.mix(rgb, ink, written * 0.8);
+				// The particles of a hand, and what it writes, take that hand's colour, so two hands read
+				// as two players: cool for the second hand and warm for the first.
+				const cool = std.mix(d.vec3f(0, 0.26, 0.62), d.vec3f(0.5, 0.86, 1), dark);
+				const warm = std.mix(d.vec3f(0.62, 0.2, 0), d.vec3f(1, 0.8, 0.5), dark);
+				const own = std.mix(cool, warm, side);
+				rgb = std.mix(rgb, own, held * 0.75);
+				// The writing is lit plainer still: toward white on a dark page, toward black on a light one.
+				const ink = std.mix(d.vec3f(0.05, 0.03, 0.12), d.vec3f(1, 1, 1), dark);
+				rgb = std.mix(rgb, ink, written * 0.45);
 				// Scaled by the frame time so the picture is as bright at 144 fps as at 30.
 				const alpha =
 					soft *
@@ -684,24 +722,10 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 	};
 
 	let aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1) || 1;
-	let glyphText = '';
-	let glyphOn = 0;
-	const pieces = Array.from({ length: GLYPH_PIECES }, () => d.vec4f(0, 0, 0, 0));
-	/** The writing sits a little above the middle and fills most of the height. */
-	const writeGlyph = () => {
-		// Two characters, as in "10", are drawn smaller so they fit a narrow screen.
-		const height = Math.min(1.15, (aspect * 1.5) / Math.max(1, glyphText.length));
-		const cut = glyphPieces(glyphText, height);
-		glyphOn = cut.length === GLYPH_PIECES ? 1 : 0;
-		if (!glyphOn) return;
-		cut.forEach((s, i) => {
-			pieces[i].x = s.x0;
-			pieces[i].y = s.y0 + 0.08;
-			pieces[i].z = s.x1;
-			pieces[i].w = s.y1 + 0.08;
-		});
-		glyph.write({ pieces });
-	};
+	const pieces = Array.from({ length: GLYPH_PIECES * MARK_SLOTS.length }, () =>
+		d.vec4f(0, 0, 0, 0)
+	);
+	const glyphOn = [0, 0, 0];
 
 	const resizer = common.attachAutoResizer({
 		root,
@@ -709,7 +733,6 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 		onResize: () => {
 			aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1) || 1;
 			rebuildTargets();
-			writeGlyph();
 		}
 	});
 	if (!targets) rebuildTargets();
@@ -796,7 +819,7 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 			alphaScale: Math.pow(density, 0.62),
 			turbulence: controls.turbulence * (1 + warp * 5),
 			bound: d.vec2f(bound[0], bound[1]),
-			glyph: glyphOn,
+			glyph: d.vec3f(glyphOn[0], glyphOn[1], glyphOn[2]),
 			bloom: dark ? controls.glow : 0,
 			mirror: segments,
 			kaleido,
@@ -858,10 +881,22 @@ export async function createParticleField(canvas: HTMLCanvasElement): Promise<Pa
 			}
 			skeleton.write({ joints });
 		},
-		setGlyph(text) {
-			if (text === glyphText) return;
-			glyphText = text;
-			writeGlyph();
+		setGlyphs(marks) {
+			const was = glyphOn.join();
+			MARK_SLOTS.forEach((by, slot) => {
+				const mark = marks.find((m) => m.by === by);
+				const lines = mark ? glyphPieces(mark.text, mark.height) : [];
+				glyphOn[slot] = lines.length === GLYPH_PIECES ? 1 : 0;
+				if (!mark || !glyphOn[slot]) return;
+				lines.forEach((line, i) => {
+					const piece = pieces[slot * GLYPH_PIECES + i];
+					piece.x = line.x0 + mark.x * aspect;
+					piece.y = line.y0 + mark.y;
+					piece.z = line.x1 + mark.x * aspect;
+					piece.w = line.y1 + mark.y;
+				});
+			});
+			if (glyphOn.some((on) => on) || was !== glyphOn.join()) glyph.write({ pieces });
 		},
 		setCount(n) {
 			count = Math.round(Math.min(Math.max(n, 1000), MAX_PARTICLES));

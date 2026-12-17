@@ -78,14 +78,7 @@ export async function startInstrument(): Promise<Instrument> {
 	reverbWet.gain.value = 0.15;
 	bus.connect(reverb).connect(reverbWet).connect(master);
 
-	// Lead: two detuned oscillators through a resonant low-pass.
-	const leadFilter = ctx.createBiquadFilter();
-	leadFilter.type = 'lowpass';
-	leadFilter.Q.value = 5;
-	leadFilter.frequency.value = 1200;
-	const leadGain = ctx.createGain();
-	leadGain.gain.value = 0;
-	// Drive: the same melody pushed into a curve that flattens its peaks, mixed in beside the clean one.
+	// Drive: the melody pushed into a curve that flattens its peaks, mixed in beside the clean one.
 	const driveShape = ctx.createWaveShaper();
 	const curve = new Float32Array(1024);
 	for (let i = 0; i < curve.length; i++)
@@ -94,29 +87,49 @@ export async function startInstrument(): Promise<Instrument> {
 	driveShape.oversample = '2x';
 	const driveGain = ctx.createGain();
 	driveGain.gain.value = 0;
-	leadFilter.connect(leadGain).connect(duck);
-	leadGain.connect(driveShape).connect(driveGain).connect(duck);
-	const leadSaw = ctx.createOscillator();
-	leadSaw.type = 'sawtooth';
-	leadSaw.detune.value = -6;
-	const leadSquare = ctx.createOscillator();
-	leadSquare.type = 'square';
-	leadSquare.detune.value = 7;
-	const squareGain = ctx.createGain();
-	squareGain.gain.value = 0.5;
-	leadSaw.connect(leadFilter);
-	leadSquare.connect(squareGain).connect(leadFilter);
-	leadSaw.start();
-	leadSquare.start();
+	driveShape.connect(driveGain).connect(duck);
 	// A slow wobble of the pitch, so a held note is alive.
 	const vibrato = ctx.createOscillator();
 	vibrato.frequency.value = 5.2;
 	const vibratoDepth = ctx.createGain();
 	vibratoDepth.gain.value = 7;
 	vibrato.connect(vibratoDepth);
-	vibratoDepth.connect(leadSaw.detune);
-	vibratoDepth.connect(leadSquare.detune);
 	vibrato.start();
+
+	// A voice for each hand: two detuned oscillators through a resonant low-pass. Its sound comes
+	// from where the hand is across the screen.
+	const makeVoice = (where: number) => {
+		const filter = ctx.createBiquadFilter();
+		filter.type = 'lowpass';
+		filter.Q.value = 5;
+		filter.frequency.value = 1200;
+		const gain = ctx.createGain();
+		gain.gain.value = 0;
+		filter.connect(gain);
+		const place = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+		if (place) {
+			place.pan.value = where;
+			gain.connect(place).connect(duck);
+		} else gain.connect(duck);
+		gain.connect(driveShape);
+		const saw = ctx.createOscillator();
+		saw.type = 'sawtooth';
+		saw.detune.value = -6;
+		const square = ctx.createOscillator();
+		square.type = 'square';
+		square.detune.value = 7;
+		const squareGain = ctx.createGain();
+		squareGain.gain.value = 0.5;
+		saw.connect(filter);
+		square.connect(squareGain).connect(filter);
+		vibratoDepth.connect(saw.detune);
+		vibratoDepth.connect(square.detune);
+		saw.start();
+		square.start();
+		return { filter, gain, saw, square, place };
+	};
+	const voices = { lead: makeVoice(0.3), support: makeVoice(-0.3) };
+	const ROLES = ['lead', 'support'] as const;
 
 	// Pad: the chord, always underneath while a hand is in view.
 	const padFilter = ctx.createBiquadFilter();
@@ -260,24 +273,28 @@ export async function startInstrument(): Promise<Instrument> {
 				if (semis !== null)
 					pluck(at, cur.chord[0] - 12 + semis, sixteenth * 2.4, 'sawtooth', 0.42, 520);
 			}
-			if (cur.arp && cur.active) {
+			for (const role of ROLES) {
+				const voice = cur.voices[role];
+				if (!voice.arp) continue;
 				const tone =
 					cur.chord[ARP_PATTERN[step % ARP_PATTERN.length] % cur.chord.length] +
-					24 +
-					cur.octave * 12;
+					(role === 'lead' ? 24 : 12) +
+					voice.octave * 12;
+				const side = Math.max(-0.7, Math.min(0.7, voice.x * 0.7));
 				pluck(
 					at,
 					tone,
 					sixteenth * 2.2,
 					'triangle',
 					0.3,
-					1500 + cur.cutoff * 5000,
-					step % 2 === 0 ? -0.45 : 0.45
+					1500 + voice.cutoff * 5000,
+					step % 2 === 0 ? side : side * 0.5
 				);
 				struck.push(tone);
 			}
-			// The loop: write down what the lead plays, or play back what it wrote.
-			const live = cur.gate && !cur.freeze && cur.active ? cur.note : null;
+			// The loop: write down what the hands play, or play back what it wrote.
+			const singing = cur.freeze ? undefined : ROLES.find((role) => cur?.voices[role].gate);
+			const live = singing ? cur.voices[singing].note : null;
 			for (const note of looper.step(step, live, struck))
 				pluck(at, note, sixteenth * 3.2, 'square', 0.13, 2600, -0.3);
 			struck = [];
@@ -305,21 +322,30 @@ export async function startInstrument(): Promise<Instrument> {
 			const alive = s.active || s.drums || looper.state === 'playing';
 			aim(master.gain, alive ? s.volume * 0.85 : 0, alive ? 0.05 : 0.4);
 
-			// Melody. A fist or a freeze lets go of the note; the echo carries what is left.
-			const sounding = s.gate && !s.freeze;
-			aim(leadGain.gain, sounding ? 0.22 : 0, sounding ? 0.02 : 0.12);
+			// The two voices. A fist or a freeze lets go of the note; the echo carries what is left.
+			for (const role of ROLES) {
+				const voice = s.voices[role];
+				const node = voices[role];
+				const sounding = voice.gate && !s.freeze;
+				aim(node.gain.gain, sounding ? 0.2 : 0, sounding ? 0.02 : 0.12);
+				node.saw.frequency.setTargetAtTime(midiToHz(voice.note), now, 0.035);
+				node.square.frequency.setTargetAtTime(midiToHz(voice.note), now, 0.035);
+				const bright = 300 * Math.pow(2, (voice.cutoff + s.boost * 0.5) * 5);
+				aim(node.filter.frequency, Math.min(bright, 12000), 0.05);
+				if (node.place) aim(node.place.pan, Math.max(-0.7, Math.min(0.7, voice.x * 0.7)), 0.08);
+			}
 			aim(driveGain.gain, s.drive ? 0.5 : 0, 0.05);
-			leadSaw.frequency.setTargetAtTime(midiToHz(s.note), now, 0.035);
-			leadSquare.frequency.setTargetAtTime(midiToHz(s.note), now, 0.035);
-			const bright = 300 * Math.pow(2, (s.cutoff + s.boost * 0.5) * 5);
-			aim(leadFilter.frequency, Math.min(bright, 12000), 0.05);
 
 			// Pad: the chord an octave up, softer when frozen.
 			aim(padGain.gain, s.active ? (s.freeze ? 0.05 : 0.15) : 0, 0.3);
 			s.chord.forEach((m, i) =>
 				padVoices[i].frequency.setTargetAtTime(midiToHz(m + 12), now, 0.08)
 			);
-			aim(padFilter.frequency, s.freeze ? 350 : 700 + s.cutoff * 1400, 0.2);
+			const cutoff = Math.max(
+				s.voices.lead.cutoff,
+				s.voices.support.present ? s.voices.support.cutoff : 0
+			);
+			aim(padFilter.frequency, s.freeze ? 350 : 700 + cutoff * 1400, 0.2);
 
 			// Echo and room. Freeze turns the echo into a loop that does not die; swell opens everything.
 			delay.delayTime.setTargetAtTime((60 / s.bpm) * 0.75, now, 0.1);
@@ -347,8 +373,8 @@ export async function startInstrument(): Promise<Instrument> {
 				(e.type === 'pluck' || e.type === 'number' || e.type === 'letter') &&
 				e.note !== undefined
 			) {
-				// Low notes to the left and high notes to the right, as on a keyboard.
-				bell(t, e.note, 0.5, cur ? (cur.lane / 10) * 1.2 - 0.6 : 0);
+				// Each hand's notes come from its own side.
+				bell(t, e.note, 0.5, e.role === 'support' ? -0.45 : e.role === 'lead' ? 0.45 : 0);
 				struck.push(e.note);
 				return;
 			}
