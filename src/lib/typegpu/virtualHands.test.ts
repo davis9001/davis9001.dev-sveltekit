@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import type { GestureName, Hands } from './gestures';
 import { Performance, type PerformanceEvent } from './performance';
-import { PULSE_SECONDS, SUPPORT_REST, VirtualHands } from './virtualHands';
+import { PULSE_SECONDS, SUPPORT_REST, VirtualHands, digitOf } from './virtualHands';
 
 /** Reads the hands every 1/60 s for `seconds`, starting at `from`. */
 function watch(v: VirtualHands, seconds: number, from = 0): { frames: Hands[]; t: number } {
@@ -382,5 +382,179 @@ describe('VirtualHands through the rules of the instrument', () => {
 				return true;
 			})
 		);
+	});
+});
+
+describe('VirtualHands: numbers mode', () => {
+	const numbers = () => {
+		const v = new VirtualHands();
+		v.setMode('numbers');
+		return v;
+	};
+
+	it('knows the number of a digit key, and that 0 is ten', () => {
+		expect(digitOf('Digit1')).toBe(1);
+		expect(digitOf('Digit9')).toBe(9);
+		expect(digitOf('Digit0')).toBe(10);
+		expect(digitOf('Numpad7')).toBe(7);
+		expect(digitOf('KeyA')).toBeNull();
+		expect(digitOf('Digit10')).toBeNull();
+	});
+
+	it('holds the number of a key while the key is down', () => {
+		const v = numbers();
+		expect(v.keyDown('Digit3')).toBe(true);
+		expect(v.hands(0).lead?.shape).toMatchObject({ number: 3, count: 3, letter: null });
+		v.keyUp('Digit3');
+		expect(v.hands(0.1).lead?.shape).toBeNull();
+	});
+
+	it('shows the newest key, and goes back to the older one when it is let go', () => {
+		const v = numbers();
+		v.keyDown('Digit2');
+		v.keyDown('Digit8');
+		expect(v.hands(0).lead?.shape?.number).toBe(8);
+		expect(v.hands(0).lead?.shape?.count).toBe(5);
+		// A key that repeats while held does not jump the queue.
+		expect(v.keyDown('Digit2', true)).toBe(true);
+		expect(v.hands(0).lead?.shape?.number).toBe(8);
+		v.keyUp('Digit8');
+		expect(v.hands(0.1).lead?.shape?.number).toBe(2);
+	});
+
+	it('takes the number from where the field is pressed: 1 on the left, 10 on the right', () => {
+		const v = numbers();
+		v.pointerDown(1, -1, 0);
+		expect(v.hands(0).lead?.shape?.number).toBe(1);
+		v.pointerMove(1, 0.01, 0);
+		expect(v.hands(0).lead?.shape?.number).toBe(6);
+		v.pointerMove(1, 1, 0);
+		expect(v.hands(0).lead?.shape?.number).toBe(10);
+		v.pointerUp(1);
+		v.hover(0.5, 0);
+		expect(v.hands(0).lead?.shape).toBeNull();
+	});
+
+	it('ignores the digit keys in the gestures mode', () => {
+		const v = new VirtualHands();
+		expect(v.keyDown('Digit3')).toBe(false);
+		v.keyDown('KeyZ');
+		expect(v.hands(0).lead?.shape).toBeUndefined();
+	});
+
+	it('lets go of the keys when the mode changes and on reset', () => {
+		const v = numbers();
+		v.keyDown('Digit3');
+		v.setMode('numbers');
+		expect(v.hands(0).lead?.shape).toBeNull();
+		v.keyDown('Digit4');
+		v.reset();
+		v.keyDown('ArrowLeft');
+		expect(v.hands(0).lead?.shape).toBeNull();
+	});
+
+	it('plays the number through the rules of the instrument', () => {
+		const v = numbers();
+		const p = new Performance();
+		p.setMode('numbers');
+		v.keyDown('Digit4');
+		const r = perform(v, p, 0.5);
+		expect(r.events.filter((e) => e.type === 'number').map((e) => e.label)).toEqual(['4']);
+		expect(r.state.glyph).toBe('4');
+		expect(r.state.gate).toBe(true);
+		v.keyUp('Digit4');
+		expect(perform(v, p, 0.5, r.t).state.gate).toBe(false);
+	});
+
+	it('shows the number of the last key pressed, whatever is typed', () => {
+		fc.assert(
+			fc.property(
+				fc.array(fc.integer({ min: 0, max: 9 }), { minLength: 1, maxLength: 8 }),
+				(digits) => {
+					const v = numbers();
+					const p = new Performance();
+					p.setMode('numbers');
+					let t = 0;
+					let state = p.update(v.hands(t), t).state;
+					for (const d of digits) {
+						v.keyDown(`Digit${d}`);
+						({ state, t } = perform(v, p, 0.3, t));
+						expect(state.number).toBe(d === 0 ? 10 : d);
+						v.keyUp(`Digit${d}`);
+					}
+					expect(perform(v, p, 0.3, t).state.number).toBeNull();
+				}
+			)
+		);
+	});
+});
+
+describe('VirtualHands: letters mode', () => {
+	const letters = () => {
+		const v = new VirtualHands();
+		v.setMode('letters');
+		return v;
+	};
+
+	it('holds the letter of a key, also the keys that are gestures in the other mode', () => {
+		const v = letters();
+		for (const code of ['KeyQ', 'KeyZ', 'KeyA', 'KeyF', 'KeyX', 'KeyC']) {
+			expect(v.keyDown(code)).toBe(true);
+			const lead = v.hands(0).lead;
+			expect(lead?.shape?.letter).toBe(code.slice(3));
+			expect(lead?.gesture).toBe('None');
+			expect(lead?.pinch).toBe(false);
+			v.keyUp(code);
+		}
+		expect(v.hands(1).lead?.shape).toBeNull();
+	});
+
+	it('shows an open hand for the space bar', () => {
+		const v = letters();
+		expect(v.keyDown('Space')).toBe(true);
+		expect(v.hands(0).lead?.shape).toMatchObject({ letter: null, count: 5 });
+		expect(v.hands(0).lead?.gesture).toBe('None');
+	});
+
+	it('takes the letter from where the field is pressed: A on the left, Z on the right', () => {
+		const v = letters();
+		v.pointerDown(1, -1, 0);
+		expect(v.hands(0).lead?.shape?.letter).toBe('A');
+		v.pointerMove(1, 1, 0);
+		expect(v.hands(0).lead?.shape?.letter).toBe('Z');
+		v.pointerMove(1, 0.001, 0);
+		expect(v.hands(0).lead?.shape?.letter).toBe('N');
+	});
+
+	it('spells a word through the rules of the instrument, and clears it', () => {
+		const v = letters();
+		const p = new Performance();
+		p.setMode('letters');
+		let t = 0;
+		for (const code of ['KeyH', 'KeyI', 'Space', 'KeyJ']) {
+			v.keyDown(code);
+			({ t } = perform(v, p, 0.5, t));
+			v.keyUp(code);
+			({ t } = perform(v, p, 0.5, t));
+		}
+		expect(perform(v, p, 0.1, t).state.word).toBe('HI J');
+		for (const code of ['Backspace', 'Delete', 'Escape']) expect(v.keyDown(code, true)).toBe(true);
+		expect(perform(v, p, 0.3, t).state.word).toBe('HI J');
+		expect(v.keyDown('Backspace')).toBe(true);
+		const r = perform(v, p, 0.3, t);
+		expect(r.events.filter((e) => e.type === 'word').map((e) => e.label)).toEqual(['Cleared']);
+		expect(r.state.word).toBe('');
+	});
+
+	it('keeps the tempo keys, which are the support hand', () => {
+		const v = letters();
+		const p = new Performance();
+		p.setMode('letters');
+		expect(v.keyDown('BracketRight')).toBe(true);
+		expect(perform(v, p, 0.5).state.bpm).toBe(120);
+	});
+
+	it('does not clear with Backspace in the other modes', () => {
+		expect(new VirtualHands().keyDown('Backspace')).toBe(false);
 	});
 });

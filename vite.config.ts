@@ -79,6 +79,7 @@ export default defineConfig(({ mode }) => {
 					'src/lib/typegpu/handTracker.ts',
 					// Canvas and sound to a video file with MediaRecorder: needs a real browser.
 					'src/lib/typegpu/recorder.ts',
+					'src/lib/typegpu/testing/',
 					// Page route type files that just define load types
 					'src/routes/**/+page.ts',
 					// Hooks are tested implicitly through integration tests

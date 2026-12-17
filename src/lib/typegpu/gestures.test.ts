@@ -11,6 +11,7 @@ import {
 	videoToScreen,
 	type RawHand
 } from './gestures';
+import type { HandShape } from './handshape';
 
 const raw = (gesture: RawHand['gesture'], x = 0, y = 0, score = 0.9): RawHand => ({
 	gesture,
@@ -258,5 +259,69 @@ describe('HandStabilizer: pinch', () => {
 				}
 			)
 		);
+	});
+});
+
+describe('HandStabilizer: the shape of the hand', () => {
+	const shape = (
+		letter: string | null,
+		number: number,
+		extra: HandShape['extra'] = null
+	): HandShape => ({
+		letter,
+		confidence: 0.9,
+		number,
+		count: Math.min(number, 5),
+		extra,
+		fingers: ['open', 'closed', 'closed', 'closed'],
+		thumbOut: false
+	});
+	const seen = (s: HandShape | null): RawHand[] => [{ ...raw('None'), shape: s }];
+
+	it('takes a letter, a number and a sign only after they hold for a few frames', () => {
+		const s = new HandStabilizer({ confirmFrames: 3 });
+		const first = s.update(seen(shape('V', 2, 'Rock'))).lead?.shape;
+		expect(first).toMatchObject({ letter: null, number: 0, count: 0, extra: null });
+		s.update(seen(shape('V', 2, 'Rock')));
+		expect(s.update(seen(shape('V', 2, 'Rock'))).lead?.shape).toMatchObject({
+			letter: 'V',
+			number: 2,
+			count: 2,
+			extra: 'Rock'
+		});
+	});
+
+	it('holds each part of the reading on its own', () => {
+		const s = new HandStabilizer({ confirmFrames: 2 });
+		s.update(seen(shape('V', 2)));
+		s.update(seen(shape('V', 2)));
+		// The letter flickers. The number does not.
+		expect(s.update(seen(shape('U', 2))).lead?.shape).toMatchObject({ letter: 'V', number: 2 });
+		expect(s.update(seen(shape('V', 2))).lead?.shape).toMatchObject({ letter: 'V', number: 2 });
+		s.update(seen(shape('V', 3)));
+		expect(s.update(seen(shape('V', 3))).lead?.shape).toMatchObject({ letter: 'V', number: 3 });
+	});
+
+	it('passes on the fingers as they are in this frame', () => {
+		const s = new HandStabilizer({ confirmFrames: 3 });
+		const out = s.update(seen(shape('D', 1))).lead?.shape;
+		expect(out?.fingers).toEqual(['open', 'closed', 'closed', 'closed']);
+		expect(out?.confidence).toBe(0.9);
+	});
+
+	it('has no shape for a hand that could not be read', () => {
+		const s = new HandStabilizer({ confirmFrames: 1 });
+		expect(s.update(seen(shape('A', 0))).lead?.shape?.letter).toBe('A');
+		expect(s.update(seen(null)).lead?.shape).toBeNull();
+		expect(s.update([raw('None')]).lead?.shape).toBeNull();
+	});
+
+	it('keeps the last shape and fingertips while a hand is out of view for a moment', () => {
+		const s = new HandStabilizer({ confirmFrames: 1, dropFrames: 2 });
+		const trace = { index: { x: 1, y: 2 }, little: { x: 3, y: 4 }, size: 0.5 };
+		expect(s.update([{ ...raw('None'), shape: shape('L', 2), trace }]).lead?.trace).toEqual(trace);
+		const gone = s.update([]).lead;
+		expect(gone?.shape?.letter).toBe('L');
+		expect(gone?.trace).toEqual(trace);
 	});
 });

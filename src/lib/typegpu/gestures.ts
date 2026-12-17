@@ -2,6 +2,7 @@
  * Hand input, before it becomes music: gesture names, mapping the camera image onto the screen,
  * deciding which hand is which, and steadying the noisy per-frame guesses of the recogniser.
  */
+import type { Extra, HandShape } from './handshape';
 
 /** The names MediaPipe's gesture recogniser reports. */
 export const GESTURES = [
@@ -40,6 +41,19 @@ export interface RawHand {
 	y: number;
 	/** `pinchGap` of this hand, or null when it could not be measured. */
 	pinch?: number | null;
+	/** What `readHand` made of the landmarks: letter, number and other signs. */
+	shape?: HandShape | null;
+	trace?: Trace;
+}
+
+/**
+ * Where two fingertips are, for the letters that are movements (J and Z). In units that are square
+ * (x of the screen times its aspect), y up. `size` is the length of the palm in the same units.
+ */
+export interface Trace {
+	index: { x: number; y: number };
+	little: { x: number; y: number };
+	size: number;
 }
 
 /** One hand after steadying. */
@@ -49,6 +63,9 @@ export interface Hand {
 	y: number;
 	/** Thumb and index finger are touching. */
 	pinch?: boolean;
+	/** The steadied reading of the hand's shape. Its letter, number and sign each hold still. */
+	shape?: HandShape | null;
+	trace?: Trace;
 }
 
 export type Role = 'lead' | 'support';
@@ -118,7 +135,34 @@ export function assignRoles(raw: readonly RawHand[]): {
 	return { lead: right, support: left };
 }
 
+/** Holds a value until a new one has been seen a few frames in a row. */
+class Steady<T> {
+	private candidate: T;
+	private count = 0;
+	constructor(
+		public value: T,
+		private readonly frames: number
+	) {
+		this.candidate = value;
+	}
+	push(seen: T): T {
+		if (seen === this.candidate) this.count++;
+		else {
+			this.candidate = seen;
+			this.count = 1;
+		}
+		if (this.count >= this.frames) this.value = seen;
+		return this.value;
+	}
+}
+
 interface Slot {
+	letter: Steady<string | null>;
+	number: Steady<number>;
+	fingers: Steady<number>;
+	extra: Steady<Extra | null>;
+	shape: HandShape | null;
+	trace?: Trace;
 	gesture: GestureName;
 	candidate: GestureName;
 	count: number;
@@ -175,7 +219,14 @@ export class HandStabilizer {
 				this.slots[role] = null;
 				return null;
 			}
-			return { gesture: slot.gesture, x: slot.x, y: slot.y, pinch: slot.pinch };
+			return {
+				gesture: slot.gesture,
+				x: slot.x,
+				y: slot.y,
+				pinch: slot.pinch,
+				shape: slot.shape,
+				trace: slot.trace
+			};
 		}
 		const guess: GestureName = seen.score >= this.minScore ? seen.gesture : 'None';
 		if (!slot) {
@@ -186,7 +237,12 @@ export class HandStabilizer {
 				missing: 0,
 				x: seen.x,
 				y: seen.y,
-				pinch: false
+				pinch: false,
+				letter: new Steady<string | null>(null, this.confirmFrames),
+				number: new Steady(0, this.confirmFrames),
+				fingers: new Steady(0, this.confirmFrames),
+				extra: new Steady<Extra | null>(null, this.confirmFrames),
+				shape: null
 			};
 			this.slots[role] = slot;
 		} else {
@@ -203,6 +259,24 @@ export class HandStabilizer {
 		const gap = seen.pinch;
 		if (gap === null || gap === undefined || gap > PINCH_OFF) slot.pinch = false;
 		else if (gap < PINCH_ON) slot.pinch = true;
-		return { gesture: slot.gesture, x: slot.x, y: slot.y, pinch: slot.pinch };
+		const shape = seen.shape;
+		slot.shape = shape
+			? {
+					...shape,
+					letter: slot.letter.push(shape.letter),
+					number: slot.number.push(shape.number),
+					count: slot.fingers.push(shape.count),
+					extra: slot.extra.push(shape.extra)
+				}
+			: null;
+		slot.trace = seen.trace;
+		return {
+			gesture: slot.gesture,
+			x: slot.x,
+			y: slot.y,
+			pinch: slot.pinch,
+			shape: slot.shape,
+			trace: slot.trace
+		};
 	}
 }

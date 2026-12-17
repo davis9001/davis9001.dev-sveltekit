@@ -1,4 +1,6 @@
-import type { GestureName, Hands, Role } from './gestures';
+import type { GestureName, Hand, Hands, Role } from './gestures';
+import { totalNumber, type Extra } from './handshape';
+import { MotionReader } from './motionSigns';
 
 /**
  * The rules of the hand instrument, with no audio and no camera in them: hands in, musical state out.
@@ -16,6 +18,15 @@ import type { GestureName, Hands, Role } from './gestures';
  *   Drop    lead fist, then open palm        Rise   thumb up twice
  *   Prism   point, victory, open palm        Hype   I-love-you with both hands
  *   Freeze  both fists (held)                Swell  both palms open, hands apart (continuous)
+ *   Warp    the Vulcan salute, either hand
+ * More signs of the lead hand
+ *   horns (index and little finger) = drive on / off    shaka (thumb and little finger) = swing on / off
+ *
+ * That is the `gestures` mode. Two more modes read the shape of the hand instead (`handshape.ts`):
+ *   numbers   the fingers you hold up, on one hand or both, play that step of the scale: 1 to 10
+ *   letters   the lead hand spells in the ASL alphabet. Each letter plays its own note and is
+ *             written on the stage. An open hand is a space. The support hand keeps its gestures,
+ *             and its fist clears the word.
  */
 
 export interface Chord {
@@ -93,13 +104,42 @@ export function laneNotes(scale: Scale, octave: number): number[] {
 	);
 }
 
-export type ComboName = 'Drop' | 'Rise' | 'Prism' | 'Hype' | 'Freeze' | 'Swell';
+export type ComboName = 'Drop' | 'Rise' | 'Prism' | 'Hype' | 'Freeze' | 'Swell' | 'Warp';
+
+export type HandMode = 'gestures' | 'numbers' | 'letters';
+export const HAND_MODES: readonly HandMode[] = ['gestures', 'numbers', 'letters'];
+/** The stage keeps this many of the last characters spelled. */
+export const WORD_MAX = 14;
+/** Seconds a letter must hold before it is written. The fingers pass through other letters on the way. */
+export const LETTER_HOLD = 0.3;
+/** Seconds a number must hold before it sounds. */
+export const NUMBER_HOLD = 0.12;
+/** Seconds the Warp lasts. */
+export const WARP_SECONDS = 3;
+/** Seconds after a letter in which a J or Z movement replaces it, not follows it. */
+const REPLACE_SECONDS = 2.5;
+/** The letters whose hand can go on to draw a J or a Z. */
+const DRAWS: Record<'J' | 'Z', string> = { J: 'I', Z: 'DGLXQ' };
 
 export interface PerformanceEvent {
-	type: 'chord' | 'scale' | 'octave' | 'tempo' | 'drums' | 'combo' | 'pluck' | 'clap' | 'loop';
+	type:
+		| 'chord'
+		| 'scale'
+		| 'octave'
+		| 'tempo'
+		| 'drums'
+		| 'combo'
+		| 'pluck'
+		| 'clap'
+		| 'loop'
+		| 'drive'
+		| 'swing'
+		| 'number'
+		| 'letter'
+		| 'word';
 	label: string;
 	combo?: ComboName;
-	/** For `pluck`: the note, MIDI. */
+	/** For `pluck`, `number` and `letter`: the note, MIDI. */
 	note?: number;
 }
 
@@ -130,6 +170,42 @@ export interface PerformanceState {
 	boost: number;
 	/** The colours spin for a few seconds after Prism. */
 	hueSpin: boolean;
+	mode: HandMode;
+	/** The melody is driven hard: a rougher, louder tone. */
+	drive: boolean;
+	/** The off-beats come late. */
+	swing: boolean;
+	/** 1 at a Warp, falling to 0 over `WARP_SECONDS`. */
+	warp: number;
+	/** Numbers mode: the number the hands show, or null with no hand in view. */
+	number: number | null;
+	/** Letters mode: the letter that sounds now. */
+	letter: string | null;
+	/** Letters mode: what has been spelled. */
+	word: string;
+	/** What the particles write: the number, the letter, or nothing. */
+	glyph: string;
+}
+
+/** Holds a value until a new one has stayed for some seconds. */
+class Held<T> {
+	private candidate: T;
+	private since = 0;
+	constructor(
+		public value: T,
+		private readonly seconds: number
+	) {
+		this.candidate = value;
+	}
+	push(seen: T, t: number): T {
+		if (seen !== this.candidate) {
+			this.candidate = seen;
+			this.since = t;
+		}
+		// The small allowance keeps a hold of exactly `seconds` from depending on rounding.
+		if (t - this.since >= this.seconds - 1e-6) this.value = seen;
+		return this.value;
+	}
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -160,6 +236,49 @@ export class Performance {
 	private bothFists = false;
 	private bothPalms = false;
 	private lastT: number | null = null;
+	private handMode: HandMode = 'gestures';
+	private drive = false;
+	private swing = false;
+	private warpUntil = -1;
+	private sign: Record<Role, Extra | null> = { lead: null, support: null };
+	private numberHold = new Held<number | null>(null, NUMBER_HOLD);
+	private number: number | null = null;
+	private letterHold = new Held<string | null>(null, LETTER_HOLD);
+	private heldLetter: string | null = null;
+	private letter: string | null = null;
+	private word = '';
+	private lastTyped: { letter: string; t: number } | null = null;
+	private motion = new MotionReader();
+
+	get mode(): HandMode {
+		return this.handMode;
+	}
+
+	/** Changes what the hands mean. The music (scale, chord, tempo, drums) stays as it is. */
+	setMode(mode: HandMode): void {
+		if (mode === this.handMode) return;
+		this.handMode = mode;
+		this.previous = { lead: 'None', support: 'None' };
+		this.pinched = { lead: false, support: false };
+		this.sign = { lead: null, support: null };
+		this.history = [];
+		this.bothFists = false;
+		this.bothPalms = false;
+		this.numberHold = new Held<number | null>(null, NUMBER_HOLD);
+		this.number = null;
+		this.letterHold = new Held<string | null>(null, LETTER_HOLD);
+		this.heldLetter = null;
+		this.letter = null;
+		this.word = '';
+		this.lastTyped = null;
+		this.motion.reset();
+	}
+
+	/** Whether a hand's gestures mean something in the current mode. */
+	private listens(role: Role): boolean {
+		if (this.handMode === 'gestures') return true;
+		return this.handMode === 'letters' && role === 'support';
+	}
 
 	get scale(): Scale {
 		return SCALES[this.scaleIndex];
@@ -173,7 +292,7 @@ export class Performance {
 		this.boost *= Math.exp(-dt / 0.8);
 
 		for (const role of ['lead', 'support'] as const) {
-			const hand = hands[role];
+			const hand = this.listens(role) ? hands[role] : null;
 			const now: GestureName = hand ? hand.gesture : 'None';
 			const before = this.previous[role];
 			if (now !== 'None') this.lastSeen[role][now] = t;
@@ -191,9 +310,18 @@ export class Performance {
 				}
 			}
 			this.pinched[role] = pinch;
+			const sign = hand?.shape?.extra ?? null;
+			if (sign !== this.sign[role]) {
+				this.sign[role] = sign;
+				if (sign) this.onSign(role, sign, t, events);
+			}
 		}
+		if (this.handMode === 'numbers') this.readNumber(hands, t, events);
+		if (this.handMode === 'letters') this.readLetter(hands.lead, t, events);
 
-		const { lead, support } = hands;
+		const both = this.handMode === 'gestures';
+		const lead = both ? hands.lead : null;
+		const support = both ? hands.support : null;
 		const fists =
 			!!lead && !!support && lead.gesture === 'Closed_Fist' && support.gesture === 'Closed_Fist';
 		if (fists && !this.bothFists) this.fire('Freeze', t, events, 0.4);
@@ -214,18 +342,109 @@ export class Performance {
 		return LEAD_BASE + this.octave * 12 + quantizeToScale(clamp01((x + 1) / 2), this.scale);
 	}
 
+	/** Signs the recogniser has no name for, read from the shape of the hand. */
+	private onSign(role: Role, sign: Extra, t: number, events: PerformanceEvent[]): void {
+		if (sign === 'Spock') {
+			if (this.fire('Warp', t, events, 0.8)) this.warpUntil = t + WARP_SECONDS;
+		} else if (role === 'lead' && sign === 'Rock') {
+			this.drive = !this.drive;
+			events.push({ type: 'drive', label: this.drive ? 'Drive on' : 'Drive off' });
+		} else if (role === 'lead' && sign === 'Call') {
+			this.swing = !this.swing;
+			events.push({ type: 'swing', label: this.swing ? 'Swing on' : 'Swing off' });
+		}
+	}
+
+	/** The column a number plays: 1 is the first note of the scale. Past the last column it stays there. */
+	private numberLane(n: number): number {
+		return Math.min(Math.max(n, 1), melodySteps(this.scale)) - 1;
+	}
+
+	/** The column a letter plays: A is the first note, and the alphabet goes round the columns. */
+	private letterLane(letter: string): number {
+		return (letter.charCodeAt(0) - 65) % melodySteps(this.scale);
+	}
+
+	private laneNote(lane: number): number {
+		return LEAD_BASE + this.octave * 12 + laneSemis(lane, this.scale);
+	}
+
+	private readNumber(hands: Hands, t: number, events: PerformanceEvent[]): void {
+		const seen = totalNumber([hands.lead?.shape, hands.support?.shape]);
+		const held = this.numberHold.push(seen, t);
+		if (held === this.number) return;
+		this.number = held;
+		if (held !== null && held >= 1)
+			events.push({
+				type: 'number',
+				label: String(held),
+				note: this.laneNote(this.numberLane(held))
+			});
+	}
+
+	private readLetter(lead: Hand | null, t: number, events: PerformanceEvent[]): void {
+		const shape = lead?.shape;
+		// An open hand, all five fingers out, is the space between words.
+		const seen = shape ? (shape.count === 5 ? ' ' : shape.letter) : null;
+		const held = this.letterHold.push(seen, t);
+		if (held !== this.heldLetter) {
+			this.heldLetter = held;
+			this.letter = null;
+			if (held === ' ') {
+				if (this.word !== '' && !this.word.endsWith(' ')) {
+					this.word += ' ';
+					events.push({ type: 'word', label: 'Space' });
+				}
+			} else if (held) this.write(held, t, events);
+		}
+		const moved = this.motion.update(t, shape, lead?.trace);
+		if (moved) {
+			// The hand was read as a still letter before it moved. The movement is the letter meant.
+			const last = this.lastTyped;
+			if (
+				last &&
+				DRAWS[moved].includes(last.letter) &&
+				t - last.t <= REPLACE_SECONDS &&
+				this.word.endsWith(last.letter)
+			)
+				this.word = this.word.slice(0, -1);
+			this.write(moved, t, events);
+		}
+	}
+
+	private write(letter: string, t: number, events: PerformanceEvent[]): void {
+		this.word = (this.word + letter).slice(-WORD_MAX);
+		this.letter = letter;
+		this.lastTyped = { letter, t };
+		events.push({ type: 'letter', label: letter, note: this.laneNote(this.letterLane(letter)) });
+	}
+
 	private snapshot(hands: Hands, t: number): PerformanceState {
 		const { lead, support } = hands;
 		const scale = this.scale;
 		const chord = scale.progression[this.chordIndex % scale.progression.length];
 		const x01 = lead ? clamp01((lead.x + 1) / 2) : 0.5;
-		const gesture = lead?.gesture ?? 'None';
+		const mode = this.handMode;
+		const gesture = mode === 'gestures' ? (lead?.gesture ?? 'None') : 'None';
+		// In the other two modes the shape of the hand picks the note, not where the hand is.
+		let lane = laneAt(x01, scale);
+		let gate = gesture === 'Open_Palm';
+		let glyph = '';
+		if (mode === 'numbers') {
+			gate = this.number !== null && this.number >= 1;
+			if (gate) lane = this.numberLane(this.number as number);
+			glyph = this.number === null ? '' : String(this.number);
+		} else if (mode === 'letters') {
+			gate = this.letter !== null;
+			if (gate) lane = this.letterLane(this.letter as string);
+			glyph = this.letter ?? '';
+		}
 		return {
 			active: !!lead || !!support,
-			gate: gesture === 'Open_Palm',
+			gate,
 			arp: gesture === 'Pointing_Up',
-			note: LEAD_BASE + this.octave * 12 + quantizeToScale(x01, scale),
-			lane: laneAt(x01, scale),
+			note: this.laneNote(lane),
+			lane,
 			chord: chord.intervals.map((i) => KEY_ROOT + chord.rootOffset + i),
 			chordName: chord.name,
 			scaleName: scale.name,
@@ -238,7 +457,15 @@ export class Performance {
 			swell: this.swell,
 			freeze: this.bothFists,
 			boost: this.boost,
-			hueSpin: t < this.spinUntil
+			hueSpin: t < this.spinUntil,
+			mode,
+			drive: this.drive,
+			swing: this.swing,
+			warp: clamp01((this.warpUntil - t) / WARP_SECONDS),
+			number: mode === 'numbers' ? this.number : null,
+			letter: mode === 'letters' ? this.letter : null,
+			word: this.word,
+			glyph
 		};
 	}
 
@@ -252,6 +479,12 @@ export class Performance {
 		this.history.push({ t, role, gesture: to });
 		this.history = this.history.filter((e) => t - e.t <= HISTORY_SECONDS);
 		const scale = this.scale;
+
+		if (this.handMode === 'letters' && to === 'Closed_Fist' && this.word !== '') {
+			this.word = '';
+			this.lastTyped = null;
+			events.push({ type: 'word', label: 'Cleared' });
+		}
 
 		if (to === 'ILoveYou') {
 			this.drums = !this.drums;

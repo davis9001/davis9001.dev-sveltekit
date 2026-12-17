@@ -85,7 +85,17 @@ export async function startInstrument(): Promise<Instrument> {
 	leadFilter.frequency.value = 1200;
 	const leadGain = ctx.createGain();
 	leadGain.gain.value = 0;
+	// Drive: the same melody pushed into a curve that flattens its peaks, mixed in beside the clean one.
+	const driveShape = ctx.createWaveShaper();
+	const curve = new Float32Array(1024);
+	for (let i = 0; i < curve.length; i++)
+		curve[i] = Math.tanh(((i / (curve.length - 1)) * 2 - 1) * 9);
+	driveShape.curve = curve;
+	driveShape.oversample = '2x';
+	const driveGain = ctx.createGain();
+	driveGain.gain.value = 0;
 	leadFilter.connect(leadGain).connect(duck);
+	leadGain.connect(driveShape).connect(driveGain).connect(duck);
 	const leadSaw = ctx.createOscillator();
 	leadSaw.type = 'sawtooth';
 	leadSaw.detune.value = -6;
@@ -240,13 +250,15 @@ export async function startInstrument(): Promise<Instrument> {
 		const sixteenth = 60 / cur.bpm / 4;
 		while (next < ctx.currentTime + 0.15) {
 			const s = step % 16;
+			// Swing: every second sixteenth comes late. `next` stays on the straight grid.
+			const at = next + (cur.swing && s % 2 === 1 ? sixteenth * 0.34 : 0);
 			if (cur.drums) {
-				if (s % 4 === 0) kick(next);
-				if (s === 4 || s === 12) hiss(next, 1800, 'bandpass', 0.6, 0.16);
-				hiss(next, 8000, 'highpass', s % 2 === 0 ? 0.1 : 0.24, 0.05);
+				if (s % 4 === 0) kick(at);
+				if (s === 4 || s === 12) hiss(at, 1800, 'bandpass', 0.6, 0.16);
+				hiss(at, 8000, 'highpass', s % 2 === 0 ? 0.1 : 0.24, 0.05);
 				const semis = BASS_PATTERN[s];
 				if (semis !== null)
-					pluck(next, cur.chord[0] - 12 + semis, sixteenth * 2.4, 'sawtooth', 0.42, 520);
+					pluck(at, cur.chord[0] - 12 + semis, sixteenth * 2.4, 'sawtooth', 0.42, 520);
 			}
 			if (cur.arp && cur.active) {
 				const tone =
@@ -254,7 +266,7 @@ export async function startInstrument(): Promise<Instrument> {
 					24 +
 					cur.octave * 12;
 				pluck(
-					next,
+					at,
 					tone,
 					sixteenth * 2.2,
 					'triangle',
@@ -267,7 +279,7 @@ export async function startInstrument(): Promise<Instrument> {
 			// The loop: write down what the lead plays, or play back what it wrote.
 			const live = cur.gate && !cur.freeze && cur.active ? cur.note : null;
 			for (const note of looper.step(step, live, struck))
-				pluck(next, note, sixteenth * 3.2, 'square', 0.13, 2600, -0.3);
+				pluck(at, note, sixteenth * 3.2, 'square', 0.13, 2600, -0.3);
 			struck = [];
 			next += sixteenth;
 			step++;
@@ -296,6 +308,7 @@ export async function startInstrument(): Promise<Instrument> {
 			// Melody. A fist or a freeze lets go of the note; the echo carries what is left.
 			const sounding = s.gate && !s.freeze;
 			aim(leadGain.gain, sounding ? 0.22 : 0, sounding ? 0.02 : 0.12);
+			aim(driveGain.gain, s.drive ? 0.5 : 0, 0.05);
 			leadSaw.frequency.setTargetAtTime(midiToHz(s.note), now, 0.035);
 			leadSquare.frequency.setTargetAtTime(midiToHz(s.note), now, 0.035);
 			const bright = 300 * Math.pow(2, (s.cutoff + s.boost * 0.5) * 5);
@@ -330,7 +343,10 @@ export async function startInstrument(): Promise<Instrument> {
 		},
 		trigger(e) {
 			const t = ctx.currentTime + 0.01;
-			if (e.type === 'pluck' && e.note !== undefined) {
+			if (
+				(e.type === 'pluck' || e.type === 'number' || e.type === 'letter') &&
+				e.note !== undefined
+			) {
 				// Low notes to the left and high notes to the right, as on a keyboard.
 				bell(t, e.note, 0.5, cur ? (cur.lane / 10) * 1.2 - 0.6 : 0);
 				struck.push(e.note);
@@ -375,6 +391,10 @@ export async function startInstrument(): Promise<Instrument> {
 					break;
 				case 'Freeze':
 					hiss(t, 500, 'lowpass', 0.5, 0.5);
+					break;
+				case 'Warp':
+					sweep(t, 90, 2400, 1.1, 0.4);
+					sweep(t + 0.05, 2400, 140, 1.6, 0.25);
 					break;
 				default:
 					break;

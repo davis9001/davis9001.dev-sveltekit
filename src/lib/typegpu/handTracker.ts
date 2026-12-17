@@ -4,6 +4,7 @@
  * and no third party is contacted.
  */
 import { isGesture, pinchGap, videoToScreen, type RawHand } from './gestures';
+import { readHand } from './handshape';
 
 export interface Point {
 	x: number;
@@ -77,12 +78,39 @@ export async function createHandTracker(baseUrl: string): Promise<HandTracker> {
 					{ x: 0, y: 0 }
 				);
 				const top = result.gestures[i]?.[0];
-				const name = top && isGesture(top.categoryName) ? top.categoryName : 'None';
+				let name = top && isGesture(top.categoryName) ? top.categoryName : 'None';
+				// In pixels of the video, where the units are square. z has the scale of x.
+				const shape = readHand(
+					points.map((p) => ({
+						x: p.x * video.videoWidth,
+						y: p.y * video.videoHeight,
+						z: p.z * video.videoWidth
+					}))
+				);
+				// The recogniser calls the horns and the shaka "I love you". The shape tells them apart.
+				if (name === 'ILoveYou' && (shape?.extra === 'Rock' || shape?.extra === 'Call'))
+					name = 'None';
+				const square = (k: number) => ({ x: mapped[k].x * screenAspect, y: mapped[k].y });
+				const wrist = square(0);
+				const knuckle = square(9);
+				const trace = {
+					index: square(8),
+					little: square(20),
+					size: Math.hypot(knuckle.x - wrist.x, knuckle.y - wrist.y)
+				};
 				// Measured in pixels of the video, where the units are square.
 				const pinch = pinchGap(
 					points.map((p) => ({ x: p.x * video.videoWidth, y: p.y * video.videoHeight }))
 				);
-				hands.push({ gesture: name, score: top?.score ?? 0, x: palm.x, y: palm.y, pinch });
+				hands.push({
+					gesture: name,
+					score: top?.score ?? 0,
+					x: palm.x,
+					y: palm.y,
+					pinch,
+					shape,
+					trace
+				});
 			});
 			return { hands, landmarks };
 		},

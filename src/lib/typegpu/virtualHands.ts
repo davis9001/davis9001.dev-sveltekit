@@ -10,8 +10,15 @@
  *   C  next chord    S  next scale    D  drums    [ and ]  tempo    L  loop
  *   Space  Drop      P  Prism         H  Hype     F (hold)  Freeze
  *   Up twice quickly is Rise, as with the real gesture.
+ *
+ * In the numbers mode the keys 1 to 9 and 0 (ten) hold that number, and a press on the field holds
+ * the number of its place across: 1 on the left, 10 on the right.
+ * In the letters mode every letter key holds its letter, Space is the space, Backspace clears the
+ * word, and a press on the field holds the letter of its place across: A on the left, Z on the right.
  */
 import type { GestureName, Hand, Hands, Role } from './gestures';
+import type { HandShape } from './handshape';
+import type { HandMode } from './performance';
 
 /** Where the support hand sits when only the keyboard asks for it: volume and echo stay as they were. */
 export const SUPPORT_REST = { x: -0.6875, y: 0.412 };
@@ -50,6 +57,25 @@ const TAPS: Record<string, { role: Role; gestures: GestureName[] }[]> = {
 	]
 };
 const HOLDS = new Set(['KeyZ', 'KeyA', 'KeyF']);
+const CLEARS = new Set(['Backspace', 'Delete', 'Escape']);
+
+/** The number a digit key stands for. The 0 key is ten. */
+export function digitOf(code: string): number | null {
+	const m = /^(?:Digit|Numpad)(\d)$/.exec(code);
+	if (!m) return null;
+	return m[1] === '0' ? 10 : Number(m[1]);
+}
+
+/** A hand shape as the camera would report it, for a number or a letter that a key holds. */
+const shapeOf = (letter: string | null, number: number): HandShape => ({
+	letter,
+	confidence: 1,
+	number,
+	count: Math.min(number, 5),
+	extra: null,
+	fingers: [],
+	thumbOut: false
+});
 
 export class VirtualHands {
 	private pointers = new Map<number, { x: number; y: number }>();
@@ -59,6 +85,15 @@ export class VirtualHands {
 	private keyboard = false;
 	private lane = 0;
 	private laneCount = 11;
+	private mode: HandMode = 'gestures';
+	/** Number or letter keys that are down, oldest first. The newest one shows. */
+	private signs: string[] = [];
+
+	/** What the hands mean: see `Performance.setMode`. */
+	setMode(mode: HandMode): void {
+		this.mode = mode;
+		this.signs = [];
+	}
 
 	/** Number of columns the arrow keys step through. Set it to the scale's `melodySteps`. */
 	setLanes(count: number): void {
@@ -101,6 +136,24 @@ export class VirtualHands {
 
 	/** Returns true when the key means something here, so the page can keep it from scrolling. */
 	keyDown(code: string, repeat = false): boolean {
+		const letters = this.mode === 'letters';
+		const sign =
+			(this.mode === 'numbers' && digitOf(code) !== null) ||
+			(letters && (/^Key[A-Z]$/.test(code) || code === 'Space'));
+		if (sign) {
+			if (!repeat) {
+				this.wake();
+				this.signs = [...this.signs.filter((c) => c !== code), code];
+			}
+			return true;
+		}
+		if (letters && CLEARS.has(code)) {
+			if (!repeat) {
+				this.wake();
+				this.push('support', 'Closed_Fist', false);
+			}
+			return true;
+		}
 		if (code === 'ArrowLeft' || code === 'ArrowRight') {
 			this.wake();
 			this.lane = clamp(this.lane + (code === 'ArrowRight' ? 1 : -1), 0, this.laneCount - 1);
@@ -123,6 +176,7 @@ export class VirtualHands {
 
 	keyUp(code: string): void {
 		this.held.delete(code);
+		this.signs = this.signs.filter((c) => c !== code);
 	}
 
 	/** Let go of everything, as when the field loses the keyboard or the mode is turned off. */
@@ -130,6 +184,7 @@ export class VirtualHands {
 		this.pointers.clear();
 		this.hoverAt = null;
 		this.held.clear();
+		this.signs = [];
 		this.queues = { lead: [], support: [] };
 		this.keyboard = false;
 	}
@@ -160,7 +215,13 @@ export class VirtualHands {
 			else if (freeze) gesture = 'Closed_Fist';
 			else if (this.held.has('KeyA')) gesture = 'Pointing_Up';
 			else if (fingers.length > 0 || this.held.has('KeyZ')) gesture = 'Open_Palm';
-			lead = { gesture, x: leadAt.x, y: leadAt.y, pinch: !!leadPulse?.pinch };
+			lead = {
+				gesture,
+				x: leadAt.x,
+				y: leadAt.y,
+				pinch: !!leadPulse?.pinch,
+				shape: this.shape(fingers.length > 0 ? leadAt : null)
+			};
 		}
 
 		let support: Hand | null = null;
@@ -173,6 +234,24 @@ export class VirtualHands {
 			support = { gesture, x: at.x, y: at.y, pinch: !!supportPulse?.pinch };
 		}
 		return { lead, support };
+	}
+
+	/** The number or letter the lead hand shows: from the newest key, or else from a press on the field. */
+	private shape(press: { x: number; y: number } | null): HandShape | null | undefined {
+		if (this.mode === 'gestures') return undefined;
+		const code = this.signs[this.signs.length - 1];
+		const across = press ? clamp((press.x + 1) / 2, 0, 0.9999) : 0;
+		if (this.mode === 'numbers') {
+			const n = code ? digitOf(code) : press ? Math.floor(across * 10) + 1 : null;
+			return n === null ? null : shapeOf(null, n);
+		}
+		if (code === 'Space') return shapeOf(null, 5);
+		const letter = code
+			? code.slice(3)
+			: press
+				? String.fromCharCode(65 + Math.floor(across * 26))
+				: null;
+		return letter ? shapeOf(letter, 0) : null;
 	}
 
 	/** A key with no pointer on the field puts the lead hand under the keyboard's control. */

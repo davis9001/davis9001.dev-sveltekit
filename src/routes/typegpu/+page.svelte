@@ -12,7 +12,8 @@
 	import { describeMediaError } from '$lib/typegpu/mediaErrors';
 	import { AudioAnalyzer } from '$lib/typegpu/audioAnalysis';
 	import { CameraField, gridFor } from '$lib/typegpu/cameraField';
-	import { GESTURE_LABEL, HandStabilizer, type Hands } from '$lib/typegpu/gestures';
+	import { GESTURE_LABEL, HandStabilizer, type Hand, type Hands } from '$lib/typegpu/gestures';
+	import type { Extra } from '$lib/typegpu/handshape';
 	import { VirtualHands } from '$lib/typegpu/virtualHands';
 	import { AutoQuality, DEFAULT_COUNT, TIERS } from '$lib/typegpu/quality';
 	import { parseRgb } from '$lib/typegpu/color';
@@ -21,6 +22,7 @@
 		laneNotes,
 		melodySteps,
 		midiName,
+		type HandMode,
 		type PerformanceState
 	} from '$lib/typegpu/performance';
 
@@ -69,6 +71,67 @@
 	let performance_ = new Performance();
 	let hud: { hands: Hands; music: PerformanceState | null; loop: LoopState; loopProgress: number } =
 		{ hands: { lead: null, support: null }, music: null, loop: 'off', loopProgress: 0 };
+	/** What the hands mean: gestures, numbers, or the letters of the ASL alphabet. */
+	let handMode: HandMode = 'gestures';
+	const MODES: { id: HandMode; label: string; hint: string }[] = [
+		{
+			id: 'gestures',
+			label: 'Gestures',
+			hint: 'Move and shape your hands to play. The guide below lists every gesture and combo.'
+		},
+		{
+			id: 'numbers',
+			label: 'Numbers',
+			hint: 'Hold up fingers, on one hand or both. 1 to 10 play the steps of the scale, and the particles write the number.'
+		},
+		{
+			id: 'letters',
+			label: 'Letters (ASL)',
+			hint: 'Spell with the ASL alphabet on your lead hand. Each letter plays its own note, and the particles write it.'
+		}
+	];
+	const SIGN_LABEL: Record<Extra, string> = {
+		Rock: 'horns',
+		Spock: 'Vulcan salute',
+		ILY: 'I love you',
+		OK: 'OK',
+		Call: 'shaka'
+	};
+	$: applyMode(performance_, handMode);
+	function applyMode(p: Performance, mode: HandMode) {
+		p.setMode(mode);
+		virtual.setMode(mode);
+	}
+	function chooseMode(mode: HandMode) {
+		handMode = mode;
+		// The keys go to the field, so give the keyboard back to it.
+		if (playMode === 'pointer') frameEl?.focus({ preventScroll: true });
+	}
+	/** The line of the stage that says what the lead hand does now. */
+	function what(h: Hands, m: PerformanceState, camera: boolean): string {
+		if (m.mode === 'numbers') {
+			if (m.number !== null) return `number ${m.number}`;
+			return camera ? 'hold up your fingers' : 'press 1 to 9, 0 for ten, or the field';
+		}
+		if (m.mode === 'letters') {
+			if (m.letter) return `letter ${m.letter}`;
+			return camera ? 'spell with your lead hand' : 'type, or press the field';
+		}
+		if (!h.lead) return camera ? 'show a hand' : 'touch the field, or press a key';
+		if (h.lead.gesture !== 'None') return GESTURE_LABEL[h.lead.gesture];
+		const sign = h.lead.shape?.extra;
+		if (sign) return SIGN_LABEL[sign];
+		return camera ? GESTURE_LABEL.None : 'press to play';
+	}
+	/** What the hand-shape reader makes of a hand, for the label beside it. */
+	function reading(hand: Hand, mode: HandMode, both: boolean): string {
+		const shape = hand.shape;
+		if (!shape) return '';
+		if (mode === 'numbers') return String(both ? shape.count : shape.number);
+		if (mode === 'letters') return shape.count === 5 ? 'space' : (shape.letter ?? '?');
+		return shape.extra ? SIGN_LABEL[shape.extra] : '';
+	}
+
 	let toast = '';
 	let toastKind: 'combo' | 'action' = 'action';
 	let toastTimer = 0;
@@ -105,6 +168,9 @@
 		playing: 'Loop on'
 	};
 
+	/** Events that show themselves on the stage and need no words. */
+	const QUIET = new Set(['pluck', 'clap', 'loop', 'number', 'letter']);
+
 	function showToast(text: string, kind: 'combo' | 'action') {
 		toast = text;
 		toastKind = kind;
@@ -122,6 +188,7 @@
 		hud = { hands: { lead: null, support: null }, music: null, loop: 'off', loopProgress: 0 };
 		field?.setHands([]);
 		field?.setSkeletons([]);
+		field?.setGlyph('');
 		field?.setEffects({ boost: 0, freeze: false, hueSpin: false, playing: false });
 		instrument = null;
 		if (!cameraOn) releaseCamera();
@@ -354,7 +421,10 @@
 		const notes = laneNotes(performance_.scale, stage.music.octave);
 		const lane = w / notes.length;
 		const sounding = stage.music.gate || stage.music.arp;
-		if (stage.hands.lead) {
+		const mode = stage.music.mode;
+		// In the numbers and letters modes the shape of the hand picks the column, not its place.
+		const inLane = !!stage.hands.lead && (mode === 'gestures' || stage.music.gate);
+		if (inLane) {
 			const x = stage.music.lane * lane;
 			const band = g.createLinearGradient(0, 0, 0, h);
 			band.addColorStop(0, `rgba(${ink},0)`);
@@ -376,7 +446,7 @@
 		const roomy = lane > 34 * ratio;
 		notes.forEach((midi, i) => {
 			const name = midiName(midi);
-			const here = !!stage.hands.lead && i === stage.music.lane;
+			const here = inLane && i === stage.music.lane;
 			const root = (midi - notes[0]) % 12 === 0;
 			g.fillStyle = `rgba(${ink},${here ? 1 : root ? 0.8 : 0.5})`;
 			g.fillText(roomy ? name : name.replace(/-?\d+$/, ''), (i + 0.5) * lane, h - 5 * ratio);
@@ -386,6 +456,43 @@
 		if (stage.loop === 'recording' || stage.loop === 'armed') {
 			g.fillStyle = dark ? 'rgba(255,90,90,0.9)' : 'rgba(179,38,30,0.9)';
 			g.fillRect(0, 0, w * (stage.loop === 'armed' ? 0.01 : stage.loopProgress), 4 * ratio);
+		}
+
+		// Without a camera, a press on the field picks a number or a letter by its place across.
+		let top = 10 * ratio;
+		if (stage.rings && mode !== 'gestures') {
+			const keys =
+				mode === 'numbers'
+					? Array.from({ length: 10 }, (_, i) => String(i + 1))
+					: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+			const now = mode === 'numbers' ? String(stage.music.number ?? '') : stage.music.letter;
+			g.textBaseline = 'top';
+			keys.forEach((key, i) => {
+				g.fillStyle = `rgba(${ink},${key === now ? 1 : 0.45})`;
+				g.fillText(key, ((i + 0.5) * w) / keys.length, top);
+			});
+			top += 20 * ratio;
+		}
+		// The word spelled so far.
+		if (mode === 'letters') {
+			const word = stage.music.word.replace(/ /g, '_');
+			g.font = `700 ${Math.round(Math.min(34, w / ratio / 11) * ratio)}px ui-monospace, monospace`;
+			g.textBaseline = 'top';
+			g.fillStyle = `rgba(${ink},${word ? 0.95 : 0.4})`;
+			g.fillText(word || 'spell a word', w / 2, top);
+		}
+		// What the reader makes of each hand, under the hand.
+		if (stage.skeletons.length > 0) {
+			const both = !!stage.hands.lead && !!stage.hands.support;
+			g.font = `700 ${Math.round(17 * ratio)}px ui-sans-serif, system-ui, sans-serif`;
+			g.textBaseline = 'middle';
+			for (const hand of [stage.hands.lead, stage.hands.support]) {
+				if (!hand || (mode === 'letters' && hand !== stage.hands.lead)) continue;
+				const label = reading(hand, mode, both);
+				if (!label) continue;
+				g.fillStyle = `rgba(${ink},0.9)`;
+				g.fillText(label, px(hand), Math.min(py({ x: 0, y: hand.y - 0.36 }), h - 30 * ratio));
+			}
 		}
 
 		// The hands: faint bones under the particles that draw them.
@@ -546,8 +653,7 @@
 						for (const e of events) {
 							inst.trigger(e);
 							if (e.type === 'combo') showToast(e.label.toUpperCase(), 'combo');
-							else if (e.type !== 'pluck' && e.type !== 'clap' && e.type !== 'loop')
-								showToast(e.label, 'action');
+							else if (!QUIET.has(e.type) && e.label !== 'Space') showToast(e.label, 'action');
 						}
 						const looping = inst.loop;
 						if (looping.state !== loopWas) {
@@ -566,10 +672,12 @@
 						}
 						f.setHands(pulls);
 						f.setSkeletons(skeletons);
+						f.setGlyph(music.glyph);
 						f.setEffects({
 							boost: music.boost,
 							freeze: music.freeze,
 							hueSpin: music.hueSpin,
+							warp: music.warp,
 							playing: music.active || music.drums || looping.state === 'playing'
 						});
 						drawStage(
@@ -593,6 +701,7 @@
 						hands = { lead: null, support: null };
 						skeletons = [];
 						loopWas = 'off';
+						f.setGlyph('');
 						drawStage(null, isDark());
 					}
 
@@ -668,7 +777,7 @@
 
 <SEO
 	title="TypeGPU"
-	description="Up to a million particles on the GPU, written in TypeScript with TypeGPU. Play them as an instrument with your hands in front of the webcam, or with touch, a mouse or the keyboard. They also dance to the microphone."
+	description="Up to a million particles on the GPU, written in TypeScript with TypeGPU. Play them as an instrument with your hands in front of the webcam, or with touch, a mouse or the keyboard. It reads finger numbers and the ASL alphabet, and the particles write them. They also dance to the microphone."
 	path="/typegpu"
 />
 
@@ -685,8 +794,9 @@
 			<p class="text-lg intro">
 				It is also an instrument. Play it with your hands in front of the webcam: your gestures make
 				the music, and the particles draw your hands and move to the sound. No camera? Play it with
-				touch, a mouse or the keyboard. Or turn on the microphone and let the particles dance to
-				your own music.
+				touch, a mouse or the keyboard. It also reads the numbers you show on your fingers and the
+				ASL alphabet: count to ten or spell a word, and the particles write it. Or turn on the
+				microphone and let the particles dance to your own music.
 			</p>
 			<p class="privacy">
 				The microphone, the camera and the hand tracking all run in this tab only. Nothing is sent
@@ -725,17 +835,24 @@
 				{/if}
 				{#if playMode !== '' && hud.music}
 					<div class="stage-hud" aria-live="off">
-						<span class="note">{hud.hands.lead ? midiName(hud.music.note) : '—'}</span>
-						<span class="what">
-							{#if hud.hands.lead}
-								{hud.hands.lead.gesture === 'None' && pointerOn
-									? 'press to play'
-									: GESTURE_LABEL[hud.hands.lead.gesture]}
-							{:else}
-								{handsOn ? 'show a hand' : 'touch the field, or press a key'}
-							{/if}
+						<span class="note">
+							{hud.music.mode === 'gestures'
+								? hud.hands.lead
+									? midiName(hud.music.note)
+									: '—'
+								: hud.music.gate
+									? midiName(hud.music.note)
+									: '—'}
 						</span>
+						<span class="what">{what(hud.hands, hud.music, handsOn)}</span>
 						<span class="chips">
+							{#if handsOn && hud.hands.lead?.shape}
+								<span title="What the hand-shape reader sees on your lead hand">
+									reads {hud.hands.lead.shape.letter ?? '–'} · {hud.hands.lead.shape.number}
+								</span>
+							{/if}
+							{#if hud.music.drive}<span class="lit">drive</span>{/if}
+							{#if hud.music.swing}<span class="lit">swing</span>{/if}
 							<span>{hud.music.scaleName}</span>
 							<span>{hud.music.chordName}</span>
 							<span>{hud.music.bpm} bpm</span>
@@ -848,10 +965,25 @@
 						</div>
 					{/if}
 				</div>
+				<div class="modes" role="group" aria-label="What your hands mean">
+					<span class="modes-label">Your hands speak in</span>
+					{#each MODES as m}
+						<button
+							type="button"
+							class="mode"
+							class:on={handMode === m.id}
+							aria-pressed={handMode === m.id}
+							on:click={() => chooseMode(m.id)}
+						>
+							{m.label}
+						</button>
+					{/each}
+					<p class="modes-hint">{MODES.find((m) => m.id === handMode)?.hint}</p>
+				</div>
 				<p class="message" role="status" aria-live="polite">{message}</p>
 
 				<details class="guide" open={playMode === ''}>
-					<summary>How to play: gestures, keys and combos</summary>
+					<summary>How to play: gestures, numbers, letters, keys and combos</summary>
 					<div class="guide-grid">
 						<div>
 							<h3>Lead hand (right side, or your only hand)</h3>
@@ -865,6 +997,8 @@
 								<li><b>Victory</b>: next chord</li>
 								<li><b>Thumb up / down</b>: octave up / down</li>
 								<li><b>I love you</b> (thumb, index and pinky out): drums on or off</li>
+								<li><b>Horns</b> (index and pinky out, thumb in): drive on or off</li>
+								<li><b>Shaka</b> (thumb and pinky out): swing on or off</li>
 							</ul>
 						</div>
 						<div>
@@ -897,6 +1031,57 @@
 									still
 								</li>
 								<li><b>Swell</b>: both palms open. Pull your hands apart to open up the room</li>
+								<li>
+									<b>Warp</b>: the Vulcan salute, with either hand. The flow runs wild for three
+									seconds
+								</li>
+							</ul>
+						</div>
+						<div>
+							<h3>Numbers</h3>
+							<ul>
+								<li>Choose <b>Numbers</b> above. The gestures rest while it is on</li>
+								<li>
+									<b>Hold up fingers</b>, thumb included, on one hand or both: 1 to 10. Each number
+									plays that step of the scale, and the particles write it
+								</li>
+								<li><b>No fingers</b>: silence</li>
+								<li>
+									<b>One hand, 6 to 9</b>, the ASL way: with three fingers up, touch your thumb to
+									the little finger (6), the ring finger (7), the middle finger (8) or the index
+									finger (9)
+								</li>
+								<li>The lead hand's height is still the brightness</li>
+								<li>Keys: <kbd>1</kbd> to <kbd>9</kbd>, and <kbd>0</kbd> for ten</li>
+							</ul>
+						</div>
+						<div>
+							<h3>Letters (the ASL alphabet)</h3>
+							<ul>
+								<li>
+									Choose <b>Letters (ASL)</b> above, and spell with your lead hand. Wikipedia has
+									<a
+										class="text-accent-link"
+										href="https://en.wikipedia.org/wiki/American_manual_alphabet"
+										target="_blank"
+										rel="noopener noreferrer">a chart of the alphabet</a
+									>
+								</li>
+								<li>
+									<b>Hold a letter</b> for a moment. It plays its own note, joins the word at the top,
+									and the particles write it
+								</li>
+								<li>
+									<b>J and Z</b> are movements: draw them with the little finger and the index finger
+								</li>
+								<li><b>Open hand</b>, all five fingers: a space</li>
+								<li><b>For a double letter</b>, relax your hand for a moment between the two</li>
+								<li>
+									<b>Support hand</b>: a fist clears the word. Its other gestures work as before
+								</li>
+								<li>
+									Keys: type the letters. <kbd>Space</kbd>: space · <kbd>Backspace</kbd>: clear
+								</li>
 							</ul>
 						</div>
 						<div>
@@ -1242,6 +1427,45 @@
 		height: calc(12% + var(--v) * 88%);
 		border-radius: 2px;
 		background: var(--color-primary);
+	}
+	.modes {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		margin-top: 0.9rem;
+	}
+	.modes-label {
+		font-size: 0.9rem;
+		opacity: 0.8;
+		margin-right: 0.25rem;
+	}
+	.mode {
+		padding: 0.35rem 0.85rem;
+		border-radius: 999px;
+		font-size: 0.9rem;
+		font-weight: 600;
+		cursor: pointer;
+		color: hsl(var(--foreground));
+		background: hsla(var(--foreground), 0.06);
+		border: 1px solid hsla(var(--foreground), 0.25);
+	}
+	.mode:hover {
+		background: hsla(var(--foreground), 0.12);
+	}
+	.mode.on {
+		color: hsl(var(--background));
+		background: hsl(var(--foreground));
+	}
+	.mode:focus-visible {
+		outline: 2px solid var(--color-primary);
+		outline-offset: 2px;
+	}
+	.modes-hint {
+		flex-basis: 100%;
+		font-size: 0.875rem;
+		opacity: 0.8;
+		margin: 0;
 	}
 	.message {
 		min-height: 1.4rem;

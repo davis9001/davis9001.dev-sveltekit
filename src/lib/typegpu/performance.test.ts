@@ -16,8 +16,13 @@ import {
 	midiName,
 	midiToHz,
 	quantizeToScale,
+	LETTER_HOLD,
+	NUMBER_HOLD,
+	WARP_SECONDS,
+	WORD_MAX,
 	type PerformanceEvent
 } from './performance';
+import type { Extra, HandShape } from './handshape';
 
 const hand = (gesture: GestureName, x = 0, y = 0): Hand => ({ gesture, x, y });
 const lead = (gesture: GestureName, x = 0, y = 0): Hands => ({
@@ -529,5 +534,583 @@ describe('pinch, clap and loop', () => {
 			[both('None', 'Pointing_Up'), 0.1]
 		]);
 		expect(events.filter((e) => e.type === 'loop')).toHaveLength(2);
+	});
+});
+
+const shaped = (over: Partial<HandShape>): HandShape => ({
+	letter: null,
+	confidence: 1,
+	number: 0,
+	count: 0,
+	extra: null,
+	fingers: [],
+	thumbOut: false,
+	...over
+});
+const fingersUp = (number: number, count = Math.min(number, 5)) => shaped({ number, count });
+const letter = (l: string) => shaped({ letter: l });
+const OPEN_HAND = shaped({ number: 5, count: 5 });
+/** A lead hand with a shape, and maybe a support hand. */
+const signing = (shape: HandShape | null, support: Hand | null = null, y = 0): Hands => ({
+	lead: { gesture: 'None', x: 0, y, shape },
+	support
+});
+const signed = (extra: Extra, gesture: GestureName = 'None'): Hand => ({
+	gesture,
+	x: 0,
+	y: 0,
+	shape: shaped({ extra })
+});
+const of = (events: PerformanceEvent[], type: PerformanceEvent['type']) =>
+	events.filter((e) => e.type === type);
+
+describe('Performance: more signs in the gestures mode', () => {
+	it('turns the drive on and off with the horns of the lead hand', () => {
+		const p = new Performance();
+		const horns: Hands = { lead: signed('Rock'), support: null };
+		// Holding it does nothing more.
+		const a = play(p, [[horns, 0.1], ...hold(horns, 1)]);
+		expect(of(a.events, 'drive').map((e) => e.label)).toEqual(['Drive on']);
+		expect(a.events).toHaveLength(1);
+		expect(a.state.drive).toBe(true);
+		const b = play(
+			p,
+			[
+				[lead('None'), 0.1],
+				[horns, 0.1]
+			],
+			a.t + 1
+		);
+		expect(of(b.events, 'drive').map((e) => e.label)).toEqual(['Drive off']);
+		expect(b.state.drive).toBe(false);
+	});
+
+	it('turns the swing on and off with the shaka of the lead hand', () => {
+		const p = new Performance();
+		const shaka: Hands = { lead: signed('Call'), support: null };
+		const a = play(p, [[shaka, 0.1]]);
+		expect(of(a.events, 'swing').map((e) => e.label)).toEqual(['Swing on']);
+		expect(a.state.swing).toBe(true);
+		const b = play(
+			p,
+			[
+				[lead('None'), 0.1],
+				[shaka, 0.1]
+			],
+			a.t
+		);
+		expect(of(b.events, 'swing').map((e) => e.label)).toEqual(['Swing off']);
+	});
+
+	it('leaves the drive and the swing to the lead hand', () => {
+		const p = new Performance();
+		const r = play(p, [
+			[{ lead: hand('None'), support: signed('Rock') }, 0.1],
+			[{ lead: hand('None'), support: signed('Call') }, 0.1]
+		]);
+		expect(r.events).toEqual([]);
+	});
+
+	it('fires Warp on the Vulcan salute of either hand, and lets it fade', () => {
+		for (const hands of [
+			{ lead: signed('Spock'), support: null },
+			{ lead: hand('None'), support: signed('Spock') }
+		] as Hands[]) {
+			const p = new Performance();
+			const r = play(p, [[hands, 0.1]]);
+			expect(combos(r.events)).toEqual(['Warp']);
+			expect(r.state.warp).toBeCloseTo(1, 5);
+			const q = new Performance();
+			const half = play(q, [[hands, 0.1], ...hold(hands, WARP_SECONDS / 2)]);
+			expect(half.state.warp).toBeCloseTo(0.5, 5);
+			const done = play(new Performance(), [[hands, 0.1], ...hold(hands, WARP_SECONDS + 0.5)]);
+			expect(combos(done.events)).toEqual(['Warp']);
+			expect(done.state.warp).toBe(0);
+		}
+	});
+
+	it('does nothing for the signs that have no job', () => {
+		const p = new Performance();
+		const r = play(p, [
+			[{ lead: signed('OK'), support: null }, 0.1],
+			[{ lead: signed('ILY'), support: null }, 0.1]
+		]);
+		expect(r.events).toEqual([]);
+		expect(r.state.warp).toBe(0);
+	});
+
+	it('starts in the gestures mode with nothing written', () => {
+		const { state } = new Performance().update(lead('Open_Palm'), 0);
+		expect(state.mode).toBe('gestures');
+		expect(state.number).toBeNull();
+		expect(state.letter).toBeNull();
+		expect(state.word).toBe('');
+		expect(state.glyph).toBe('');
+	});
+});
+
+describe('Performance: numbers mode', () => {
+	const numbers = () => {
+		const p = new Performance();
+		p.setMode('numbers');
+		return p;
+	};
+
+	it('plays the step of the scale the fingers show', () => {
+		const p = numbers();
+		const notes = laneNotes(p.scale, 0);
+		for (let n = 1; n <= 5; n++) {
+			const r = play(p, hold(signing(fingersUp(n)), 0.4), n * 10);
+			expect(of(r.events, 'number').map((e) => [e.label, e.note])).toEqual([
+				[String(n), notes[n - 1]]
+			]);
+			expect(r.state.gate).toBe(true);
+			expect(r.state.note).toBe(notes[n - 1]);
+			expect(r.state.lane).toBe(n - 1);
+			expect(r.state.number).toBe(n);
+			expect(r.state.glyph).toBe(String(n));
+			expect(r.state.mode).toBe('numbers');
+		}
+	});
+
+	it('adds the fingers of both hands, up to ten', () => {
+		const p = numbers();
+		const two = (a: number, b: number): Hands =>
+			signing(fingersUp(a), { gesture: 'None', x: -0.5, y: 0, shape: fingersUp(b) });
+		const r = play(p, hold(two(5, 2), 0.4));
+		expect(of(r.events, 'number').map((e) => e.label)).toEqual(['7']);
+		const ten = play(p, hold(two(5, 5), 0.4), r.t);
+		expect(of(ten.events, 'number').map((e) => e.label)).toEqual(['10']);
+		expect(ten.state.glyph).toBe('10');
+		expect(ten.state.note).toBe(laneNotes(p.scale, 0)[9]);
+	});
+
+	it('reads an ASL 8 on one hand as 8, and counts it as three fingers beside another hand', () => {
+		const p = numbers();
+		const r = play(p, hold(signing(fingersUp(8, 3)), 0.4));
+		expect(r.state.number).toBe(8);
+		const withSupport: Hands = signing(fingersUp(8, 3), {
+			gesture: 'None',
+			x: -0.5,
+			y: 0,
+			shape: fingersUp(1)
+		});
+		expect(play(p, hold(withSupport, 0.4), r.t).state.number).toBe(4);
+	});
+
+	it('is silent at zero, and shows the zero', () => {
+		const p = numbers();
+		const r = play(p, hold(signing(fingersUp(0)), 0.4));
+		expect(r.events).toEqual([]);
+		expect(r.state.gate).toBe(false);
+		expect(r.state.number).toBe(0);
+		expect(r.state.glyph).toBe('0');
+	});
+
+	it('shows nothing with no hand, and nothing for a hand it cannot read', () => {
+		const p = numbers();
+		expect(play(p, hold(none, 0.4)).state.glyph).toBe('');
+		const r = play(p, hold(signing(null), 0.4), 1);
+		expect(r.state.number).toBeNull();
+		expect(r.state.gate).toBe(false);
+	});
+
+	it('waits for a number to hold before it sounds, so a passing count is not played', () => {
+		const p = numbers();
+		const r = play(p, [
+			...hold(signing(fingersUp(2)), 0.4),
+			// On the way from two to five the hand shows three and four for a frame each.
+			[signing(fingersUp(3)), 0.03],
+			[signing(fingersUp(4)), 0.03],
+			...hold(signing(fingersUp(5)), 0.4)
+		]);
+		expect(of(r.events, 'number').map((e) => e.label)).toEqual(['2', '5']);
+		expect(NUMBER_HOLD).toBeGreaterThan(0.06);
+	});
+
+	it('plays a number again after the hand closed', () => {
+		const p = numbers();
+		const r = play(p, [
+			...hold(signing(fingersUp(3)), 0.4),
+			...hold(signing(fingersUp(0)), 0.4),
+			...hold(signing(fingersUp(3)), 0.4)
+		]);
+		expect(of(r.events, 'number').map((e) => e.label)).toEqual(['3', '3']);
+	});
+
+	it('stays on the top note for a number past the end of the scale', () => {
+		const p = numbers();
+		const r = play(p, hold(signing(fingersUp(40, 5)), 0.4));
+		const notes = laneNotes(p.scale, 0);
+		expect(r.state.note).toBe(notes[notes.length - 1]);
+	});
+
+	it('lets the gestures rest: no chord, octave, drums, combo or pluck', () => {
+		const p = numbers();
+		const busy = (g: GestureName, pinch = false): Hands => ({
+			lead: { gesture: g, x: 0.3, y: 0, pinch, shape: fingersUp(2) },
+			support: { gesture: g, x: -0.5, y: 0, pinch, shape: fingersUp(1) }
+		});
+		const r = play(p, [
+			[busy('Victory'), 0.2],
+			[busy('Thumb_Up'), 0.2],
+			[busy('ILoveYou'), 0.2],
+			[busy('Closed_Fist'), 0.2],
+			[busy('Open_Palm', true), 0.2],
+			[busy('Pointing_Up'), 0.2]
+		]);
+		expect(r.events.filter((e) => e.type !== 'number')).toEqual([]);
+		expect(r.state.freeze).toBe(false);
+		expect(r.state.arp).toBe(false);
+		expect(r.state.chordName).toBe('Am');
+		expect(r.state.octave).toBe(0);
+		expect(r.state.drums).toBe(false);
+	});
+
+	it('still takes brightness from the lead hand and volume from the support hand', () => {
+		const p = numbers();
+		const hands = signing(fingersUp(1), { gesture: 'None', x: -0.5, y: 1, shape: fingersUp(0) }, 1);
+		const { state } = p.update(hands, 0);
+		expect(state.cutoff).toBe(1);
+		expect(state.volume).toBe(1);
+	});
+
+	it('always plays a note of the scale', () => {
+		fc.assert(
+			fc.property(
+				fc.array(fc.tuple(fc.integer({ min: 0, max: 5 }), fc.integer({ min: 0, max: 5 })), {
+					minLength: 1,
+					maxLength: 12
+				}),
+				(counts) => {
+					const p = numbers();
+					const notes = laneNotes(p.scale, 0);
+					let t = 0;
+					for (const [a, b] of counts) {
+						const hands = signing(fingersUp(a), {
+							gesture: 'None',
+							x: -0.5,
+							y: 0,
+							shape: fingersUp(b)
+						});
+						const r = play(p, hold(hands, 0.3), t);
+						t = r.t;
+						expect(r.state.number).toBe(a + b);
+						expect(r.state.gate).toBe(a + b >= 1);
+						if (a + b >= 1) expect(r.state.note).toBe(notes[a + b - 1]);
+						for (const e of of(r.events, 'number')) expect(notes).toContain(e.note);
+					}
+				}
+			)
+		);
+	});
+});
+
+describe('Performance: letters mode', () => {
+	const letters = () => {
+		const p = new Performance();
+		p.setMode('letters');
+		return p;
+	};
+	/** Spells with the lead hand: each letter held, with the hand let go for a moment between. */
+	const spell = (text: string): Array<[Hands, number]> =>
+		[...text].flatMap((ch) => [
+			...hold(signing(ch === ' ' ? OPEN_HAND : letter(ch)), 0.5),
+			...hold(signing(shaped({})), 0.5)
+		]);
+
+	it('writes each letter that is held, and plays its note', () => {
+		const p = letters();
+		const r = play(p, spell('HI'));
+		expect(of(r.events, 'letter').map((e) => e.label)).toEqual(['H', 'I']);
+		expect(r.state.word).toBe('HI');
+		const notes = laneNotes(p.scale, 0);
+		expect(of(r.events, 'letter').map((e) => e.note)).toEqual([notes[7], notes[8]]);
+	});
+
+	it('sounds the letter and shows it while it is held', () => {
+		const p = letters();
+		const r = play(p, hold(signing(letter('C')), 0.5));
+		expect(r.state.gate).toBe(true);
+		expect(r.state.letter).toBe('C');
+		expect(r.state.glyph).toBe('C');
+		expect(r.state.lane).toBe(2);
+		expect(r.state.note).toBe(laneNotes(p.scale, 0)[2]);
+		const after = play(p, hold(signing(shaped({})), 0.5), r.t);
+		expect(after.state.gate).toBe(false);
+		expect(after.state.letter).toBeNull();
+		expect(after.state.glyph).toBe('');
+		expect(after.state.word).toBe('C');
+	});
+
+	it('goes round the notes of the scale as the alphabet goes on', () => {
+		const p = letters();
+		const steps = melodySteps(p.scale);
+		const r = play(p, spell('AZ'));
+		const notes = laneNotes(p.scale, 0);
+		expect(of(r.events, 'letter').map((e) => e.note)).toEqual([notes[0], notes[25 % steps]]);
+	});
+
+	it('does not write a letter the hand only passes through', () => {
+		const p = letters();
+		const r = play(p, [
+			...hold(signing(letter('A')), 0.5),
+			[signing(letter('S')), 0.1],
+			[signing(letter('E')), 0.1],
+			...hold(signing(letter('B')), 0.5)
+		]);
+		expect(r.state.word).toBe('AB');
+		expect(LETTER_HOLD).toBeGreaterThan(0.1);
+	});
+
+	it('does not write a letter twice when the reading drops out for a moment', () => {
+		const p = letters();
+		const r = play(p, [
+			...hold(signing(letter('A')), 0.5),
+			[signing(shaped({})), 0.1],
+			...hold(signing(letter('A')), 0.5)
+		]);
+		expect(r.state.word).toBe('A');
+	});
+
+	it('writes a double letter when the hand lets go between the two', () => {
+		const p = letters();
+		expect(play(p, spell('LL')).state.word).toBe('LL');
+	});
+
+	it('writes a space for an open hand, once, and never first', () => {
+		const p = letters();
+		const first = play(p, hold(signing(OPEN_HAND), 0.6));
+		expect(first.state.word).toBe('');
+		expect(first.events).toEqual([]);
+		const r = play(
+			p,
+			[
+				...spell('A'),
+				...hold(signing(OPEN_HAND), 0.5),
+				...hold(signing(shaped({})), 0.4),
+				...hold(signing(OPEN_HAND), 0.5),
+				...spell('B')
+			],
+			first.t
+		);
+		expect(r.state.word).toBe('A B');
+		expect(of(r.events, 'word').map((e) => e.label)).toEqual(['Space']);
+	});
+
+	it('is silent on a space', () => {
+		const p = letters();
+		const r = play(p, [...spell('A'), ...hold(signing(OPEN_HAND), 0.5)]);
+		expect(r.state.gate).toBe(false);
+		expect(r.state.glyph).toBe('');
+	});
+
+	it('keeps the last characters when the word gets long', () => {
+		const p = letters();
+		const r = play(p, spell('ABCDEFGHIJKLMNOPQRST'));
+		expect(r.state.word).toHaveLength(WORD_MAX);
+		expect(r.state.word).toBe('ABCDEFGHIJKLMNOPQRST'.slice(-WORD_MAX));
+	});
+
+	it('clears the word on a fist of the support hand', () => {
+		const p = letters();
+		const a = play(p, spell('HI'));
+		const fist: Hands = signing(shaped({}), { gesture: 'Closed_Fist', x: -0.5, y: 0 });
+		const r = play(p, [[fist, 0.1]], a.t);
+		expect(of(r.events, 'word').map((e) => e.label)).toEqual(['Cleared']);
+		expect(r.state.word).toBe('');
+		// With nothing written, a fist has nothing to clear.
+		const again = play(
+			p,
+			[
+				[signing(shaped({})), 0.1],
+				[fist, 0.1]
+			],
+			r.t
+		);
+		expect(of(again.events, 'word')).toEqual([]);
+	});
+
+	it('keeps the support hand at work: scale, tempo, loop, clap, volume', () => {
+		const p = letters();
+		const support = (gesture: GestureName, pinch = false): Hands =>
+			signing(letter('A'), { gesture, x: -0.5, y: 1, pinch });
+		const r = play(p, [
+			[support('Victory'), 0.2],
+			[support('Thumb_Up'), 0.2],
+			[support('Pointing_Up'), 0.2],
+			[support('None', true), 0.2]
+		]);
+		expect(r.events.filter((e) => e.type !== 'letter').map((e) => e.type)).toEqual([
+			'scale',
+			'tempo',
+			'loop',
+			'clap'
+		]);
+		expect(r.state.volume).toBe(1);
+	});
+
+	it('does not let the lead hand change the chord, the octave or the drums', () => {
+		const p = letters();
+		const r = play(p, [
+			[
+				{
+					lead: { gesture: 'Victory', x: 0, y: 0, pinch: true, shape: letter('V') },
+					support: null
+				},
+				0.2
+			],
+			[{ lead: { gesture: 'Thumb_Up', x: 0, y: 0, shape: letter('A') }, support: null }, 0.2],
+			[
+				{
+					lead: { gesture: 'ILoveYou', x: 0, y: 0, shape: shaped({ extra: 'Rock' }) },
+					support: null
+				},
+				0.2
+			]
+		]);
+		expect(r.events).toEqual([]);
+		expect(r.state.arp).toBe(false);
+	});
+
+	it('has no Freeze and no Swell, which need the gestures of both hands', () => {
+		const p = letters();
+		const r = play(p, [
+			[both('Closed_Fist', 'Closed_Fist'), 0.2],
+			[both('Open_Palm', 'Open_Palm', 0.9, -0.9), 0.5]
+		]);
+		expect(combos(r.events)).toEqual([]);
+		expect(r.state.freeze).toBe(false);
+		expect(r.state.swell).toBe(0);
+	});
+
+	const pointing = shaped({ letter: 'D', fingers: ['open', 'closed', 'closed', 'closed'] });
+	const pinky = shaped({ letter: 'I', fingers: ['closed', 'closed', 'closed', 'open'] });
+	const traced = (shape: HandShape, x: number, y: number): Hands => ({
+		lead: {
+			gesture: 'None',
+			x: 0,
+			y: 0,
+			shape,
+			trace: { index: { x: x * 0.2, y: y * 0.2 }, little: { x: x * 0.2, y: y * 0.2 }, size: 0.2 }
+		},
+		support: null
+	});
+	const zPath: [number, number][] = [
+		...[0, 0.25, 0.5, 0.75, 1].map((x): [number, number] => [x, 0]),
+		...[0.75, 0.5, 0.25, 0].map((x): [number, number] => [x, x - 1]),
+		...[0.25, 0.5, 0.75, 1].map((x): [number, number] => [x, -1])
+	];
+	const jPath: [number, number][] = [
+		[0, 0],
+		[0, -0.4],
+		[0, -0.8],
+		[0, -1.1],
+		[-0.2, -1.3],
+		[-0.45, -1.25],
+		[-0.7, -1.05]
+	];
+
+	it('turns the D into a Z when the index finger draws one', () => {
+		const p = letters();
+		const still = play(p, hold(traced(pointing, 0, 0), 0.5));
+		expect(still.state.word).toBe('D');
+		const r = play(
+			p,
+			zPath.map(([x, y]) => [traced(pointing, x, y), 0.05]),
+			still.t
+		);
+		expect(of(r.events, 'letter').map((e) => e.label)).toEqual(['Z']);
+		expect(r.state.word).toBe('Z');
+		expect(r.state.letter).toBe('Z');
+		expect(r.state.glyph).toBe('Z');
+	});
+
+	it('turns the I into a J when the little finger draws the hook', () => {
+		const p = letters();
+		const still = play(p, [...spell('H'), ...hold(traced(pinky, 0, 0), 0.5)]);
+		expect(still.state.word).toBe('HI');
+		const r = play(
+			p,
+			jPath.map(([x, y]) => [traced(pinky, x, y), 0.05]),
+			still.t
+		);
+		expect(r.state.word).toBe('HJ');
+	});
+
+	it('writes a Z drawn straight away, before the still letter was written', () => {
+		const p = letters();
+		const r = play(
+			p,
+			zPath.map(([x, y]) => [traced(pointing, x, y), 0.04])
+		);
+		expect(r.state.word).toBe('Z');
+	});
+
+	it('adds the Z after a letter that was written long before', () => {
+		const p = letters();
+		const still = play(p, hold(traced(pointing, 0, 0), 3.2));
+		const r = play(
+			p,
+			zPath.map(([x, y]) => [traced(pointing, x, y), 0.05]),
+			still.t
+		);
+		expect(r.state.word).toBe('DZ');
+	});
+
+	it('adds the Z after a letter that no moving finger makes', () => {
+		const p = letters();
+		const a = play(p, hold(signing(letter('B')), 0.5));
+		const r = play(
+			p,
+			zPath.map(([x, y]) => [traced({ ...pointing, letter: 'B' }, x, y), 0.03]),
+			a.t
+		);
+		expect(r.state.word).toBe('BZ');
+	});
+
+	it('forgets the word and the letter when the mode changes', () => {
+		const p = letters();
+		play(p, spell('HI'));
+		p.setMode('letters');
+		expect(p.update(none, 100).state.word).toBe('HI');
+		p.setMode('gestures');
+		const { state } = p.update(none, 101);
+		expect(state.word).toBe('');
+		expect(state.mode).toBe('gestures');
+		expect(p.mode).toBe('gestures');
+	});
+
+	it('keeps the music when the mode changes', () => {
+		const p = new Performance();
+		play(p, [
+			[lead('ILoveYou'), 0.1],
+			[lead('None'), 0.1],
+			[lead('Victory'), 0.1],
+			[both('None', 'Thumb_Up'), 0.1]
+		]);
+		p.setMode('numbers');
+		const { state } = p.update(none, 10);
+		expect(state.drums).toBe(true);
+		expect(state.chordName).toBe('F');
+		expect(state.bpm).toBe(120);
+	});
+
+	it('writes only what was held, in order, whatever is spelled', () => {
+		fc.assert(
+			fc.property(
+				fc.array(fc.constantFrom(...'ABCDEFGHIKLMNOPQRSTUVWXY'), {
+					minLength: 1,
+					maxLength: WORD_MAX
+				}),
+				(chars) => {
+					const p = letters();
+					const r = play(p, spell(chars.join('')));
+					expect(r.state.word).toBe(chars.join(''));
+					const notes = laneNotes(p.scale, 0);
+					for (const e of of(r.events, 'letter')) expect(notes).toContain(e.note);
+				}
+			)
+		);
 	});
 });
