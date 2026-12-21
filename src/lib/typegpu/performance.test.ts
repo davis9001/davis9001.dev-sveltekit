@@ -1014,3 +1014,95 @@ describe('Performance: properties', () => {
 		);
 	});
 });
+
+describe('the conductor in the performance', () => {
+	const pinching = (x: number, y: number): Hands => ({
+		lead: { gesture: 'None', x, y, pinch: true },
+		support: null
+	});
+	/** Pinch over `x`, hold until it takes the dial, then move to `y` and stay there. */
+	function conduct(p: Performance, x: number, y: number, t0 = 0) {
+		const steps: Array<[Hands, number]> = [
+			[pinching(x, 0), 0.1],
+			[pinching(x, 0), 0.6],
+			[pinching(x, y), 0.1]
+		];
+		return play(p, steps, t0);
+	}
+
+	it('starts with the whole band, at its own tempo, in A', () => {
+		const { state } = play(new Performance(), [[none, 0.1]]);
+		expect(state.bpm).toBe(BPM);
+		expect(state.transpose).toBe(0);
+		expect(state.keyName).toBe('A');
+		expect(state.sections).toEqual({ drums: 1, bass: 1, keys: 1, strings: 1 });
+		expect(state.grabbed).toEqual([]);
+	});
+
+	it('takes a section out when the held hand is lowered over it', () => {
+		const { state } = conduct(new Performance(), -0.9, -1);
+		expect(state.grabbed).toEqual(['drums']);
+		expect(state.sections.drums).toBeLessThan(0.5);
+		expect(state.sections.bass).toBe(1);
+		expect(state.dials.drums).toMatch(/%$/);
+	});
+
+	it('speeds the band up when the tempo hand is raised', () => {
+		const { state } = conduct(new Performance(), 0.1, 1);
+		expect(state.bpm).toBeGreaterThan(BPM);
+		expect(state.dials.tempo).toBe(`${state.bpm} bpm`);
+	});
+
+	it('moves the key: chord tones, chord name and melody go up together', () => {
+		const p = new Performance();
+		const before = play(p, [[none, 0.1]]).state;
+		const { state } = conduct(p, 0.6, 0.6);
+		expect(state.transpose).toBeGreaterThan(0);
+		expect(state.chord[0] - before.chord[0]).toBe(state.transpose);
+		expect(state.chordName).not.toBe(before.chordName);
+		expect(state.keyName).not.toBe('A');
+	});
+
+	it('moves along the scales with the mood dial', () => {
+		const p = new Performance();
+		const before = play(p, [[none, 0.1]]).state.scaleName;
+		const { state } = conduct(p, 0.9, 0.8);
+		expect(state.mood).toBeGreaterThan(0);
+		expect(state.scaleName).not.toBe(before);
+		expect(state.dials.mood).toBe(state.scaleName);
+	});
+
+	it('does not play a note with the hand that conducts', () => {
+		const { state } = conduct(new Performance(), 0.1, 0.5);
+		expect(state.voices.lead.gate).toBe(false);
+		expect(state.voices.lead.arp).toBe(0);
+	});
+
+	it('lets go of the dial and keeps the value when the pinch opens', () => {
+		const p = new Performance();
+		const { t } = conduct(p, 0.1, 1);
+		const { state } = play(p, [[lead('Open_Palm'), 0.1]], t);
+		expect(state.grabbed).toEqual([]);
+		expect(state.bpm).toBeGreaterThan(BPM);
+	});
+
+	it('still plucks on a quick pinch', () => {
+		const { events } = play(new Performance(), [
+			[none, 0.1],
+			[pinching(0, 0), 0.1],
+			[lead('Open_Palm'), 0.1]
+		]);
+		expect(events.filter((e) => e.type === 'pluck')).toHaveLength(1);
+	});
+
+	it('moves the mood by the same number of scales whatever the bar', () => {
+		fc.assert(
+			fc.property(fc.nat(500), fc.integer({ min: -9, max: 9 }), (bar, mood) => {
+				const a = harmonyAt(bar, mood);
+				const b = harmonyAt(bar, mood + 4);
+				expect(b.scale.name).toBe(a.scale.name);
+				expect(SCALES).toContain(a.scale);
+			})
+		);
+	});
+});

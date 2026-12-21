@@ -698,8 +698,11 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 		const energy = state.freeze ? 0 : state.energy;
 		// The chord of this step, from the same rule the state uses, so a note put on the clock
 		// ahead of the bar line is already in the new chord.
-		const harmony = harmonyAt(Math.floor(step / STEPS_PER_BAR));
-		const chord = voicing(harmony.chord);
+		const harmony = harmonyAt(Math.floor(step / STEPS_PER_BAR), state.mood);
+		// The key dial moves everything the band plays. The bass stays low: it goes up, never down.
+		const key = state.transpose;
+		const bassKey = ((key % 12) + 12) % 12;
+		const chord = voicing(harmony.chord).map((m) => m + key);
 		const inChord = step % STEPS_PER_CHORD;
 		if (inChord === 0) {
 			tune = tuneFor(Math.floor(step / STEPS_PER_CHORD), harmony);
@@ -709,13 +712,14 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 
 		for (const h of drumHits(step, energy)) drum(h.drum, at, h.vel, energy);
 		const low = bassNote(step, energy, harmony.chord);
-		if (low) bass(at, low, sixteenth, energy);
+		if (low) bass(at, { ...low, note: low.note + bassKey }, sixteenth, energy);
 		const stab = keysAt(step, energy);
 		if (stab) keys(at, chord, stab.vel, stab.long);
 
 		// With no hand in view the band plays its own tune.
 		const own = state.active ? undefined : tune.get(inChord);
-		if (own) pluck(at, own.note, own.vel, 0.35, inChord % 2 ? 0.3 : -0.3, 0.2 + own.steps * 0.07);
+		if (own)
+			pluck(at, own.note + key, own.vel, 0.35, inChord % 2 ? 0.3 : -0.3, 0.2 + own.steps * 0.07);
 		for (const role of ROLES) {
 			const voice = state.voices[role];
 			const stride = RUN_STRIDE[voice.arp];
@@ -771,6 +775,11 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 			const now = ctx.currentTime;
 			// The music plays for as long as the instrument is on, with or without a hand in view.
 			aim(master.gain, s.volume, 0.2);
+			// The sections the conductor brings in and takes out.
+			aim(stems.drums.gain, s.sections.drums, 0.15);
+			aim(stems.bass.gain, s.sections.bass, 0.15);
+			aim(stems.keys.gain, s.sections.keys, 0.15);
+			aim(stems.pad.gain, s.sections.strings, 0.15);
 
 			// The two voices. A fist or a freeze lets go of the note; the echo carries what is left.
 			for (const role of ROLES) {
@@ -825,7 +834,11 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 				return;
 			}
 			if (e.type !== 'combo') return;
-			const chord = cur ? voicing(harmonyAt(Math.floor(step / STEPS_PER_BAR)).chord) : [];
+			const chord = cur
+				? voicing(harmonyAt(Math.floor(step / STEPS_PER_BAR), cur.mood).chord).map(
+						(m) => m + cur!.transpose
+					)
+				: [];
 			switch (e.combo) {
 				case 'Drop':
 					hit(drums.kick, t, 1.1);

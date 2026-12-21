@@ -19,6 +19,7 @@ microphone, the camera picture, the demo beat and the sliders are in one closed 
 - `src/lib/typegpu/gestures.ts`: gesture names, camera-to-screen mapping, which hand is the first and which the second (`keepRoles`), `pinchGap`, and the stabiliser that turns jumpy per-frame guesses into gestures (and pinches) that hold.
 - `src/lib/typegpu/virtualHands.ts`: hands made from pointers and keys. It produces the same `Hands` as the camera tracker, so the rules do not know the difference. Typed letters are handed over as commands for `Performance.type`.
 - `src/lib/typegpu/performance.ts`: the rules of the instrument (no audio, no camera): hands in, musical state and events out. The harmony that moves on by itself, two voices, fingers, signs and letters.
+- `src/lib/typegpu/conductor.ts`: the eight dials a held pinch takes (four sections of the band, tempo, volume, key, mood), and the names of keys and chords moved by the key dial.
 - `src/lib/typegpu/handshape.ts`: reads the shape of a hand from its 21 landmarks: which fingers are up, the number, the ASL letter, and signs such as the horns and the Vulcan salute.
 - `src/lib/typegpu/letterModel.ts`: the weights of the letter model. Made by `scripts/typegpu/fit-letters.ts`; do not edit it by hand.
 - `src/lib/typegpu/motionSigns.ts`: J and Z, the two letters that are movements, read from the path of a fingertip.
@@ -168,6 +169,29 @@ pointers and keys. The page uses the camera's hands whenever it sees one, and th
 A hand that a key brings in is put beside the first at the distance where the echo does not change.
 When `Enter` is let go, both hands are open for 0.1 s and at least two reads, so the rules see the
 Drop at any frame rate. The keys act only while the instrument is on and the field has the keyboard.
+
+### The conductor
+
+Pinch, and hold the pinch for 0.5 s without moving more than a quarter of the stage. The hand then
+holds the dial it stands over. Eight dials stand side by side across the stage, left to right:
+drums, bass, keys, strings, tempo, volume, key, mood. While the pinch holds, raise the hand to turn
+the dial up and lower it to turn it down; the dial is fixed when it is taken, so sliding sideways
+does nothing. Both hands can hold a dial at the same time. A dial keeps its value after the hand
+lets go. A quick pinch is still a pluck.
+
+| dial                       | range                    | effect                                                                                                                                         |
+| -------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| drums, bass, keys, strings | 0 to 100 %               | The level of that section. At 0 it is out of the piece.                                                                                        |
+| tempo                      | 70 to 150 bpm            | The speed of the band and the delay of the echo.                                                                                               |
+| volume                     | 10 to 100 %              | Everything.                                                                                                                                    |
+| key                        | 5 semitones down to 6 up | Every pitch: chords, bass, tune, notes of the hands. Chord names and the HUD follow. The bass only goes up, so it does not fall below hearing. |
+| mood                       | any number of steps      | Moves the piece along its four scales, as time would (minor, Dorian, major, Lydian).                                                           |
+
+The hand that holds a dial does not also play: its voice and its runs are off. While a hand
+pinches, the stage shows the dials with their values and lights the one that is held.
+`Performance.update` reads the dials before it picks the scale for the frame, so the scale, the
+key and the notes of one frame always agree. `render-band.mjs conduct` renders sections going out
+and the key and tempo moving.
 
 ### How a hand is read
 

@@ -56,6 +56,22 @@ const out = await p.evaluate(
 				})
 			},
 			mid: { seconds: 18, at: () => ({ energy: 0.5, active: true }) },
+			// The conductor: all in, then no drums, then up three semitones and faster, then keys alone.
+			conduct: {
+				seconds: 24,
+				at: (t) => ({
+					energy: 0.9,
+					active: false,
+					sections: {
+						drums: t >= 6 && t < 12 ? 0 : 1,
+						bass: t >= 18 ? 0 : 1,
+						keys: 1,
+						strings: t >= 18 ? 0 : 1
+					},
+					transpose: t >= 12 ? 3 : 0,
+					bpm: t >= 12 ? 130 : 110
+				})
+			},
 			runs: {
 				seconds: 18,
 				at: (t) => ({
@@ -80,6 +96,9 @@ const out = await p.evaluate(
 			const lanes = perf.laneNotes(harmony.scale, 0);
 			state.energy = want.energy;
 			state.active = !!want.active;
+			if (want.sections) state.sections = want.sections;
+			if (want.transpose !== undefined) state.transpose = want.transpose;
+			if (want.bpm) state.bpm = want.bpm;
 			if (want.lead) {
 				const v = state.voices.lead;
 				v.present = true;

@@ -1,4 +1,13 @@
 import type { GestureName, Hand, Hands, Role } from './gestures';
+import {
+	BPM,
+	Conductor,
+	DIALS,
+	keyName,
+	transposeName,
+	type Dial,
+	type Section
+} from './conductor';
 import { MotionReader } from './motionSigns';
 
 /**
@@ -18,6 +27,7 @@ import { MotionReader } from './motionSigns';
  *
  *   thumb up / down      that voice an octave up / down, while it is held
  *   pinch                pluck one note
+ *   pinch, held          take a dial (`conductor.ts`): drums, bass, keys, strings, tempo, volume, key, mood
  *   I love you           Hype                Vulcan salute    Warp
  *   horns                drive, while held   shaka            swing, while held
  *   two hands            the space between them is the echo. Open hands far apart swell the room.
@@ -133,8 +143,8 @@ export function laneNotes(scale: Scale, octave: number): number[] {
 	);
 }
 
-/** The tempo. The music keeps its own time: nothing changes it. */
-export const BPM = 110;
+/** The tempo the piece starts at. The conductor's tempo dial moves it. */
+export { BPM };
 export const BARS_PER_CHORD = 2;
 /** The scale changes after this many chords: twice round its four. */
 export const CHORDS_PER_SCALE = 8;
@@ -148,10 +158,13 @@ export interface Harmony {
 	notes: number[];
 }
 
-/** The scale and the chord of a bar, counted from 0. The music follows this by itself. */
-export function harmonyAt(bar: number): Harmony {
+/** The scale and the chord of a bar, counted from 0, `mood` scales along. The music follows this by itself. */
+export function harmonyAt(bar: number, mood = 0): Harmony {
 	const chords = Math.floor((Number.isFinite(bar) && bar > 0 ? bar : 0) / BARS_PER_CHORD);
-	const scale = SCALES[MOODS[Math.floor(chords / CHORDS_PER_SCALE) % MOODS.length]];
+	// The mood dial moves the piece along its scales, the way time would.
+	const along =
+		Math.floor(chords / CHORDS_PER_SCALE) + (Number.isFinite(mood) ? Math.round(mood) : 0);
+	const scale = SCALES[MOODS[((along % MOODS.length) + MOODS.length) % MOODS.length]];
 	const chord = scale.progression[chords % scale.progression.length];
 	return { scale, chord, notes: chord.intervals.map((i) => KEY_ROOT + chord.rootOffset + i) };
 }
@@ -260,6 +273,17 @@ export interface PerformanceState {
 	chordName: string;
 	scaleName: string;
 	bpm: number;
+	/** Semitones the key is moved from A, and its name. */
+	transpose: number;
+	keyName: string;
+	/** How many scales the mood dial has moved the piece along, 0..3. */
+	mood: number;
+	/** The level of each section of the band, 0..1. */
+	sections: Record<Section, number>;
+	/** What each dial reads, as text. */
+	dials: Record<Dial, string>;
+	/** The dials the hands hold now. */
+	grabbed: Dial[];
 	/** 0..1, how full the band is: the share of ten fingers that are up. */
 	energy: number;
 	/** 0..1 */
@@ -310,6 +334,8 @@ const per = <T>(make: () => T): Record<Role, T> => ({ lead: make(), support: mak
 const COOLDOWN = 0.8;
 
 export class Performance {
+	private conductor = new Conductor();
+	private grabbed: Record<Role, Dial | null> = per(() => null);
 	private harmony = harmonyAt(0);
 	private boost = 0;
 	private energy = 0;
@@ -372,7 +398,13 @@ export class Performance {
 		const dt = this.lastT === null ? 0 : Math.min(Math.max(t - this.lastT, 0), 0.25);
 		this.lastT = t;
 		this.boost *= Math.exp(-dt / 0.8);
-		this.harmony = harmonyAt(bar);
+		// A pinch that holds takes a dial: the hand conducts until it lets go. This comes first,
+		// so the scale and the key of this frame are the ones the dials give now.
+		for (const role of ROLES) {
+			const h = hands[role];
+			this.grabbed[role] = this.conductor.update(role, h?.pinch ? h : null, t);
+		}
+		this.harmony = harmonyAt(bar, this.conductor.mood);
 		const { lead, support } = hands;
 		const fingers = {
 			lead: lead ? fingersOf(lead) : null,
@@ -444,7 +476,7 @@ export class Performance {
 		const leftFirst = !!lead && !!support && support.x < lead.x;
 		for (const role of leftFirst ? (['support', 'lead'] as const) : ROLES)
 			// Two fists are the Freeze. They are not also the letter a fist stands for.
-			this.readLetter(role, fists ? null : hands[role], t, events);
+			this.readLetter(role, fists || this.grabbed[role] ? null : hands[role], t, events);
 		if (this.word !== '' && t - this.wroteAt > WORD_SECONDS) this.word = '';
 
 		const marks: Mark[] = [];
@@ -460,12 +492,21 @@ export class Performance {
 				lead: this.voice('lead', lead, fingers.lead),
 				support: this.voice('support', support, fingers.support)
 			},
-			chord: this.harmony.notes,
-			chordName: this.harmony.chord.name,
+			chord: this.harmony.notes.map((n) => n + this.conductor.transpose),
+			chordName: transposeName(this.harmony.chord.name, this.conductor.transpose),
 			scaleName: this.scale.name,
-			bpm: BPM,
+			transpose: this.conductor.transpose,
+			keyName: keyName(this.conductor.transpose),
+			mood: this.conductor.mood,
+			sections: this.conductor.sections(),
+			dials: this.readouts(),
+			grabbed: ROLES.flatMap((role) => {
+				const dial = this.grabbed[role];
+				return dial ? [dial] : [];
+			}),
+			bpm: this.conductor.bpm,
 			energy: this.energy,
-			volume: 0.8,
+			volume: this.conductor.value('volume'),
 			// The space between the hands is the room: close together is dry, far apart rings on.
 			echo: apart === null ? 0.25 : clamp01((apart - 0.3) / 1.4) * 0.9,
 			swell: this.swell,
@@ -482,10 +523,21 @@ export class Performance {
 		return { state, events };
 	}
 
+	/** What each dial says now, for the stage to print. */
+	private readouts(): Record<Dial, string> {
+		const out = {} as Record<Dial, string>;
+		for (const d of DIALS) out[d] = `${Math.round(this.conductor.value(d) * 100)}%`;
+		out.tempo = `${this.conductor.bpm} bpm`;
+		out.key = keyName(this.conductor.transpose);
+		out.mood = this.scale.name;
+		return out;
+	}
+
 	/** The note of a column for one hand: the second hand is a register lower. */
 	private laneNote(role: Role, lane: number, octave: number): number {
 		return (
 			LEAD_BASE +
+			this.conductor.transpose +
 			(role === 'support' ? SECOND_SHIFT : 0) +
 			octave * 12 +
 			laneSemis(lane, this.scale)
@@ -558,8 +610,9 @@ export class Performance {
 		const top = melodySteps(this.scale) - 1;
 		return {
 			present: !!hand,
-			gate: n >= 4,
-			arp: n >= 1 && n <= 3 ? (n as 1 | 2 | 3) : 0,
+			// A hand that holds a dial conducts: it does not also play.
+			gate: n >= 4 && !this.grabbed[role],
+			arp: n >= 1 && n <= 3 && !this.grabbed[role] ? (n as 1 | 2 | 3) : 0,
 			note: this.laneNote(role, lane, octave),
 			lane,
 			run: RUN.map((up) => this.laneNote(role, Math.min(lane + up, top), octave)),

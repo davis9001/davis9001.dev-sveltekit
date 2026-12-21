@@ -13,6 +13,7 @@
 	import { CameraField, gridFor } from '$lib/typegpu/cameraField';
 	import { HandStabilizer, type Hands, type Role } from '$lib/typegpu/gestures';
 	import { VirtualHands } from '$lib/typegpu/virtualHands';
+	import { DIALS, DIAL_LABEL } from '$lib/typegpu/conductor';
 	import { AutoQuality, DEFAULT_COUNT, TIERS } from '$lib/typegpu/quality';
 	import { parseRgb } from '$lib/typegpu/color';
 	import {
@@ -87,6 +88,7 @@
 		const total = m.total ?? 0;
 		if (seen === 0) return camera ? 'Show a hand' : 'Press and drag, or type';
 		if (m.freeze) return 'Open both hands for the drop';
+		if (m.grabbed.length) return 'Raise or lower your hand';
 		if (total === 0) return camera ? 'Open your hand' : 'Press to sing';
 		if (seen === 1)
 			return total < 4 ? 'More fingers, more music' : camera ? 'Bring in your other hand' : '';
@@ -401,6 +403,27 @@
 			g.font = `700 ${Math.round(Math.min(34, w / ratio / 11) * ratio)}px ui-monospace, monospace`;
 			g.textBaseline = 'top';
 			write(music.word.replace(/ /g, '_'), w / 2, 12 * ratio, `rgba(${ink},0.95)`);
+		}
+
+		// The dials of the conductor, shown while a hand pinches. The one a hand holds is lit.
+		if (hands.lead?.pinch || hands.support?.pinch || music.grabbed.length) {
+			const col = w / DIALS.length;
+			DIALS.forEach((dial, i) => {
+				const on = music.grabbed.includes(dial);
+				if (on) {
+					const lit = g.createLinearGradient(0, 0, 0, h);
+					lit.addColorStop(0, `rgba(${tint('lead')},0.3)`);
+					lit.addColorStop(1, `rgba(${tint('lead')},0)`);
+					g.fillStyle = lit;
+					g.fillRect(i * col, 0, col, h);
+				}
+				g.textAlign = 'center';
+				g.textBaseline = 'top';
+				g.font = `700 ${Math.round(12 * ratio)}px ${sans}`;
+				write(DIAL_LABEL[dial], (i + 0.5) * col, 50 * ratio, `rgba(${ink},${on ? 1 : 0.6})`);
+				g.font = `600 ${Math.round(11 * ratio)}px ${sans}`;
+				write(music.dials[dial], (i + 0.5) * col, 66 * ratio, `rgba(${ink},${on ? 1 : 0.5})`);
+			});
 		}
 
 		// The thread between the two hands. Its length is the echo, and it says how full the band is.
@@ -819,6 +842,7 @@
 							{#if hud.music.drive}<span class="lit">drive</span>{/if}
 							{#if hud.music.swing}<span class="lit">swing</span>{/if}
 							<span>{hud.music.chordName} · {hud.music.scaleName}</span>
+							<span>Key {hud.music.keyName} · {hud.music.bpm} bpm</span>
 							<span class="band" title="How full the band is: all the fingers that are up">
 								<span class="sr">Band {Math.round(hud.music.energy * 10)} of 10</span>
 								{#each Array(10) as _, i}
