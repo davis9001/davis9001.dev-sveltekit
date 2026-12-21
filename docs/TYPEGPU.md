@@ -6,7 +6,7 @@ keyboard do. It reads your fingers, your gestures and the ASL fingerspelling alp
 time, and the particles write the letters. It also reacts to the microphone and the webcam. All opt-in.
 
 The page puts the field first: a short title, the field with one Play button, then how to play. The
-microphone, the camera picture, the demo beat and the sliders are in one closed section under that.
+microphone, the camera picture and the sliders are in one closed section under that.
 
 ## Files
 
@@ -15,7 +15,7 @@ microphone, the camera picture, the demo beat and the sliders are in one closed 
 - `src/lib/typegpu/quality.ts`: the particle-count tiers and `AutoQuality`, which picks a tier from the frame rate.
 - `src/lib/typegpu/audioAnalysis.ts`: spectrum to bass / mid / treble / centroid, auto gain, beat finder.
 - `src/lib/typegpu/cameraField.ts`: webcam frame to a grid of colour, presence (motion plus edges) and slope.
-- `src/lib/typegpu/media.ts`: `getUserMedia`, WebAudio and the demo beat. Excluded from coverage.
+- `src/lib/typegpu/media.ts`: `getUserMedia` and WebAudio for the microphone. Excluded from coverage.
 - `src/lib/typegpu/gestures.ts`: gesture names, camera-to-screen mapping, which hand is the first and which the second (`keepRoles`), `pinchGap`, and the stabiliser that turns jumpy per-frame guesses into gestures (and pinches) that hold.
 - `src/lib/typegpu/virtualHands.ts`: hands made from pointers and keys. It produces the same `Hands` as the camera tracker, so the rules do not know the difference. Typed letters are handed over as commands for `Performance.type`.
 - `src/lib/typegpu/performance.ts`: the rules of the instrument (no audio, no camera): hands in, musical state and events out. The harmony that moves on by itself, two voices, fingers, signs and letters.
@@ -297,8 +297,8 @@ Headless Chrome with `--use-webgpu-adapter=swiftshader --use-angle=swiftshader -
 --use-vulkan=swiftshader` runs WebGPU. Add `--use-fake-device-for-media-stream
 --use-fake-ui-for-media-stream` for a fake camera and microphone, and
 `--use-file-for-fake-video-capture=hand.y4m` to feed it a photo of a hand (MediaPipe's sample
-images `thumb_up.jpg`, `victory.jpg`, `pointing_up.jpg`, `fist.jpg` work; convert with ffmpeg). Run the demo beat inside
-`test-sink run --` so it stays off the speakers.
+images `thumb_up.jpg`, `victory.jpg`, `pointing_up.jpg`, `fist.jpg` work; convert with ffmpeg). Run the page inside
+`test-sink run --` so its sound stays off the speakers.
 
 SwiftShader draws on the CPU. On a busy machine the page drops to a few frames a second, and anything
 timed in real time (a toast, a tapped key) arrives late: wait for a selector, not for a fixed time, and

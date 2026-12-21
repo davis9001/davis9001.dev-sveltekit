@@ -46,8 +46,8 @@
 	let field: ParticleField | null = null;
 
 	// Sound and camera. All of it is off until the visitor turns it on.
-	type Busy = '' | 'mic' | 'demo' | 'camera' | 'play';
-	let audioKind: '' | 'mic' | 'demo' | 'hands' = '';
+	type Busy = '' | 'mic' | 'camera' | 'play';
+	let audioKind: '' | 'mic' | 'hands' = '';
 	let cameraOn = false;
 	/** The instrument is on. Touch, the mouse and the keys play it from the first moment. */
 	let playing = false;
@@ -157,7 +157,7 @@
 		if (wasPlaying) stopPlaying();
 	}
 
-	async function toggleAudio(kind: 'mic' | 'demo') {
+	async function toggleAudio(kind: 'mic') {
 		if (busy) return;
 		message = '';
 		const same = audioKind === kind;
@@ -166,7 +166,7 @@
 		busy = kind;
 		try {
 			const m = await loadMedia();
-			audioSource = kind === 'mic' ? await m.startMicrophone() : await m.startDemoBeat();
+			audioSource = await m.startMicrophone();
 			audioKind = kind;
 		} catch (err) {
 			message = describeMediaError(err, 'microphone');
@@ -961,16 +961,6 @@
 								: audioKind === 'mic'
 									? 'Microphone on'
 									: 'Dance to the microphone'}
-						</button>
-						<button
-							type="button"
-							class="source"
-							class:on={audioKind === 'demo'}
-							aria-pressed={audioKind === 'demo'}
-							disabled={busy !== ''}
-							on:click={() => toggleAudio('demo')}
-						>
-							{audioKind === 'demo' ? 'Stop the demo beat' : 'Dance to a demo beat'}
 						</button>
 						<button
 							type="button"
