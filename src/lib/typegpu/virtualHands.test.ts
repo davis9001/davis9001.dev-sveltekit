@@ -108,11 +108,12 @@ describe('VirtualHands: keys', () => {
 			'ArrowUp',
 			'ArrowDown',
 			'Enter',
-			'NumpadEnter'
+			'NumpadEnter',
+			'ShiftLeft',
+			'ShiftRight'
 		])
 			expect(v.keyDown(code)).toBe(true);
-		for (const code of ['Tab', 'Escape', 'F5', 'BracketLeft', 'ShiftLeft'])
-			expect(v.keyDown(code)).toBe(false);
+		for (const code of ['Tab', 'Escape', 'F5', 'BracketLeft']) expect(v.keyDown(code)).toBe(false);
 	});
 
 	it('knows the number of a digit key, and that 0 is ten', () => {
@@ -447,5 +448,32 @@ describe('VirtualHands through the rules of the instrument', () => {
 				expect((second ?? 0) + (first ?? 0)).toBe(d === 0 ? 10 : d);
 			})
 		);
+	});
+});
+
+describe('VirtualHands: Shift is the pinch', () => {
+	it('pinches while Shift is down and lets go when it is up', () => {
+		const v = new VirtualHands();
+		v.pointerDown(1, 0.2, 0.1);
+		expect(v.hands(0).lead?.pinch).toBe(false);
+		expect(v.keyDown('ShiftLeft')).toBe(true);
+		expect(v.hands(0).lead?.pinch).toBe(true);
+		v.keyUp('ShiftLeft');
+		expect(v.hands(0).lead?.pinch).toBe(false);
+	});
+
+	it('conducts through the real rules: hold Shift, move the pointer up, the tempo rises', () => {
+		const v = new VirtualHands();
+		const p = new Performance();
+		v.pointerDown(1, 0.1, 0);
+		v.keyDown('ShiftLeft');
+		perform(v, p, 0.7);
+		v.pointerMove(1, 0.1, 0.8);
+		const { state } = perform(v, p, 0.2, 0.7);
+		expect(state.grabbed).toEqual(['tempo']);
+		expect(state.bpm).toBeGreaterThan(110);
+		expect(state.conducted).toBe(true);
+		p.resetDials();
+		expect(perform(v, p, 0.1, 1).state.bpm).toBe(110);
 	});
 });

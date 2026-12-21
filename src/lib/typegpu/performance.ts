@@ -282,6 +282,8 @@ export interface PerformanceState {
 	sections: Record<Section, number>;
 	/** What each dial reads, as text. */
 	dials: Record<Dial, string>;
+	/** Some dial is away from where the piece starts. */
+	conducted: boolean;
 	/** The dials the hands hold now. */
 	grabbed: Dial[];
 	/** 0..1, how full the band is: the share of ten fingers that are up. */
@@ -500,6 +502,7 @@ export class Performance {
 			mood: this.conductor.mood,
 			sections: this.conductor.sections(),
 			dials: this.readouts(),
+			conducted: this.conductor.changed,
 			grabbed: ROLES.flatMap((role) => {
 				const dial = this.grabbed[role];
 				return dial ? [dial] : [];
@@ -523,13 +526,18 @@ export class Performance {
 		return { state, events };
 	}
 
+	/** Every dial back to where the piece starts. */
+	resetDials(): void {
+		this.conductor.reset();
+	}
+
 	/** What each dial says now, for the stage to print. */
 	private readouts(): Record<Dial, string> {
 		const out = {} as Record<Dial, string>;
 		for (const d of DIALS) out[d] = `${Math.round(this.conductor.value(d) * 100)}%`;
 		out.tempo = `${this.conductor.bpm} bpm`;
 		out.key = keyName(this.conductor.transpose);
-		out.mood = this.scale.name;
+		out.mood = this.scale.name.split(' ')[0];
 		return out;
 	}
 

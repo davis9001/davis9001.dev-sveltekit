@@ -187,6 +187,13 @@ lets go. A quick pinch is still a pluck.
 | key                        | 5 semitones down to 6 up | Every pitch: chords, bass, tune, notes of the hands. Chord names and the HUD follow. The bass only goes up, so it does not fall below hearing. |
 | mood                       | any number of steps      | Moves the piece along its four scales, as time would (minor, Dorian, major, Lydian).                                                           |
 
+With a mouse or a finger on the screen, hold Shift: it is the pinch (`virtualHands.ts`), and the
+pointer is the hand. A held dial survives 0.25 s in which the camera does not see the pinch
+(`GRAB_GRACE`); after that, the pinch must hold again. "Reset the dials" (a button that shows when
+a dial is away from its start) puts every dial back and lets go of any dial that is held. With the
+drums out the music does not pump, and a change of mood makes the idle tune again at once, so no
+note of the old scale plays on.
+
 The hand that holds a dial does not also play: its voice and its runs are off. While a hand
 pinches, the stage shows the dials with their values and lights the one that is held.
 `Performance.update` reads the dials before it picks the scale for the frame, so the scale, the

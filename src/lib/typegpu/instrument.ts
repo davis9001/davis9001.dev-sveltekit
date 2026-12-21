@@ -402,7 +402,10 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 		if (wet) g.connect(gain(wet)).connect(drumRoom);
 		src.start(t);
 	};
-	const pump = (t: number, depth: number) => {
+	// With the drums out of the piece the music does not pump either: nothing is hitting it.
+	let drumsLevel = 1;
+	const pump = (t: number, shown: number) => {
+		const depth = shown * drumsLevel;
 		duck.gain.setTargetAtTime(1 - depth, t, 0.006);
 		duck.gain.setTargetAtTime(1, t + 0.06, 0.075);
 		bassDuck.gain.setTargetAtTime(1 - depth, t, 0.006);
@@ -693,6 +696,7 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 	let step = 0;
 	let next = ctx.currentTime + 0.1;
 	let tune = new Map<number, Note>();
+	let tuneMood = 0;
 
 	const playStep = (state: PerformanceState, at: number, sixteenth: number) => {
 		const energy = state.freeze ? 0 : state.energy;
@@ -704,9 +708,11 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 		const bassKey = ((key % 12) + 12) % 12;
 		const chord = voicing(harmony.chord).map((m) => m + key);
 		const inChord = step % STEPS_PER_CHORD;
-		if (inChord === 0) {
+		if (inChord === 0) pad(at, chord, STEPS_PER_CHORD * sixteenth);
+		// The tune is made from the scale, so a move of the mood makes it again at once.
+		if (inChord === 0 || state.mood !== tuneMood) {
 			tune = tuneFor(Math.floor(step / STEPS_PER_CHORD), harmony);
-			pad(at, chord, STEPS_PER_CHORD * sixteenth);
+			tuneMood = state.mood;
 		}
 		if (state.freeze) return;
 
@@ -776,6 +782,7 @@ export async function buildBand(ctx: BaseAudioContext, options: BandOptions = {}
 			// The music plays for as long as the instrument is on, with or without a hand in view.
 			aim(master.gain, s.volume, 0.2);
 			// The sections the conductor brings in and takes out.
+			drumsLevel = s.sections.drums;
 			aim(stems.drums.gain, s.sections.drums, 0.15);
 			aim(stems.bass.gain, s.sections.bass, 0.15);
 			aim(stems.keys.gain, s.sections.keys, 0.15);

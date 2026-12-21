@@ -30,7 +30,8 @@ export const PULSE_READS = 2;
 export type Command = string;
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
-const HOLDS = new Set(['ArrowUp', 'ArrowDown', 'Enter', 'NumpadEnter']);
+// Shift is the pinch: with a pointer it holds a dial of the conductor, as a pinch of the fingers does.
+const HOLDS = new Set(['ArrowUp', 'ArrowDown', 'Enter', 'NumpadEnter', 'ShiftLeft', 'ShiftRight']);
 
 /** The number a digit key stands for. The 0 key is ten. */
 export function digitOf(code: string): number | null {
@@ -174,7 +175,7 @@ export class VirtualHands {
 			else if (shown !== null) up = shown;
 			else if (thumb) [gesture, up] = [thumb === 'ArrowUp' ? 'Thumb_Up' : 'Thumb_Down', 1];
 			else if (down) [gesture, up] = ['Open_Palm', 5];
-			return { gesture, x: at.x, y: at.y, pinch: false, shape: shapeOf(up) };
+			return { gesture, x: at.x, y: at.y, pinch: this.pinching(), shape: shapeOf(up) };
 		};
 		const lead = hand(leadAt, count === null ? null : Math.min(count, 5), fingers.length > 0);
 		// The second hand comes in under a second finger, for both fists, and for more than five.
@@ -186,6 +187,10 @@ export class VirtualHands {
 			support = hand(supportAt ?? beside, count === null ? null : (more ?? 0), !!supportAt);
 		}
 		return { lead, support };
+	}
+
+	private pinching(): boolean {
+		return this.held.includes('ShiftLeft') || this.held.includes('ShiftRight');
 	}
 
 	private freezing(): boolean {

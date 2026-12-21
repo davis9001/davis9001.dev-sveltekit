@@ -7,6 +7,7 @@ import {
 	Conductor,
 	DIALS,
 	GRAB_DRIFT,
+	GRAB_GRACE,
 	GRAB_HOLD,
 	KEY_MAX,
 	KEY_MIN,
@@ -54,7 +55,8 @@ describe('a held pinch', () => {
 		expect(c.update('lead', at(-0.9, 0.2), 1)).toBe('drums');
 		// Moving sideways does not change the dial.
 		expect(c.update('lead', at(0.9, 0.2), 1.1)).toBe('drums');
-		expect(c.update('lead', null, 1.2)).toBeNull();
+		expect(c.update('lead', null, 1.2)).toBe('drums');
+		expect(c.update('lead', null, 2)).toBeNull();
 	});
 
 	it('is not taken by a hand that moves a lot while it pinches', () => {
@@ -122,6 +124,34 @@ describe('a held pinch', () => {
 	});
 });
 
+describe('a dropped pinch', () => {
+	it('keeps the dial through a read the camera misses, and lets go after the grace', () => {
+		const c = grabbed(0.1);
+		expect(c.update('lead', null, 1)).toBe('tempo');
+		expect(c.update('lead', null, 1 + GRAB_GRACE / 2)).toBe('tempo');
+		expect(c.update('lead', null, 1 + GRAB_GRACE * 2)).toBeNull();
+		// A new pinch must hold again before it takes anything.
+		expect(c.update('lead', at(0.1), 2)).toBeNull();
+	});
+
+	it('does not join two quick taps into one long pinch', () => {
+		const c = new Conductor();
+		c.update('lead', at(0.1), 0);
+		c.update('lead', null, 0.1);
+		expect(c.update('lead', at(0.1), 0.2)).toBeNull();
+		expect(c.update('lead', at(0.1), 0.2 + GRAB_HOLD - 0.1)).toBeNull();
+	});
+
+	it('says when a dial is away from its start', () => {
+		const c = grabbed(0.1);
+		expect(c.changed).toBe(false);
+		c.update('lead', at(0.1, 0.5), 1);
+		expect(c.changed).toBe(true);
+		c.reset();
+		expect(c.changed).toBe(false);
+	});
+});
+
 describe('names', () => {
 	it('names the key from A', () => {
 		expect(keyName(0)).toBe('A');
@@ -142,5 +172,15 @@ describe('names', () => {
 				expect(transposeName('Fmaj9', k + 12)).toBe(transposeName('Fmaj9', k));
 			})
 		);
+	});
+});
+
+describe('reset', () => {
+	it('lets go of a dial that is held, so it is not turned up again at once', () => {
+		const c = grabbed(0.1);
+		c.update('lead', at(0.1, 0.8), 1);
+		c.reset();
+		expect(c.update('lead', at(0.1, 0.9), 1.1)).toBeNull();
+		expect(c.bpm).toBe(BPM);
 	});
 });

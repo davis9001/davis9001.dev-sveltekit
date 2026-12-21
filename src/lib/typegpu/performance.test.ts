@@ -1081,7 +1081,7 @@ describe('the conductor in the performance', () => {
 	it('lets go of the dial and keeps the value when the pinch opens', () => {
 		const p = new Performance();
 		const { t } = conduct(p, 0.1, 1);
-		const { state } = play(p, [[lead('Open_Palm'), 0.1]], t);
+		const { state } = play(p, [[lead('Open_Palm'), 0.4]], t);
 		expect(state.grabbed).toEqual([]);
 		expect(state.bpm).toBeGreaterThan(BPM);
 	});

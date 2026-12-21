@@ -89,8 +89,13 @@ export function dialAt(x: number): Dial {
 /** The column of a dial across the stage, as a share of the width: 0..1. */
 export const dialColumn = (dial: Dial) => DIALS.indexOf(dial) / DIALS.length;
 
+/** Seconds a held dial survives a read in which the pinch is not seen. The camera drops frames. */
+export const GRAB_GRACE = 0.25;
+
 interface Pinch {
 	since: number;
+	/** The last time the pinch was seen, once it has been lost. */
+	lostAt: number | null;
 	x: number;
 	y: number;
 	grab: { dial: Dial; anchor: number; anchorY: number } | null;
@@ -131,9 +136,16 @@ export class Conductor {
 		};
 	}
 
+	/** Any dial is away from where the piece starts. */
+	get changed(): boolean {
+		return DIALS.some((d) => Math.abs(this.raw[d] - SPEC[d].start) > 1e-6);
+	}
+
 	/** Put every dial back to where the piece starts. */
 	reset(): void {
 		for (const d of DIALS) this.raw[d] = SPEC[d].start;
+		// A hand that still holds a dial lets go of it, or the next frame would turn it up again.
+		this.pinch = { lead: null, support: null };
 	}
 
 	/**
@@ -142,10 +154,22 @@ export class Conductor {
 	 */
 	update(role: Role, hand: { x: number; y: number } | null, t: number): Dial | null {
 		if (!hand) {
+			const lost = this.pinch[role];
+			// A dial that is held rides out a read or two in which the camera does not see the pinch.
+			if (lost?.grab) {
+				lost.lostAt ??= t;
+				if (t - lost.lostAt <= GRAB_GRACE) return lost.grab.dial;
+			}
 			this.pinch[role] = null;
 			return null;
 		}
-		const p = (this.pinch[role] ??= { since: t, x: hand.x, y: hand.y, grab: null });
+		const p = (this.pinch[role] ??= { since: t, lostAt: null, x: hand.x, y: hand.y, grab: null });
+		// A pinch that came back after the grace is a new pinch: it must hold again.
+		if (p.lostAt !== null && t - p.lostAt > GRAB_GRACE) {
+			this.pinch[role] = null;
+			return this.update(role, hand, t);
+		}
+		p.lostAt = null;
 		if (!p.grab) {
 			if (t - p.since < GRAB_HOLD - 1e-6) return null;
 			if (Math.hypot(hand.x - p.x, hand.y - p.y) > GRAB_DRIFT) return null;

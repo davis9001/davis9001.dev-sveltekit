@@ -92,7 +92,8 @@
 		if (total === 0) return camera ? 'Open your hand' : 'Press to sing';
 		if (seen === 1)
 			return total < 4 ? 'More fingers, more music' : camera ? 'Bring in your other hand' : '';
-		return total < 10 ? 'All ten fingers: the full band' : '';
+		if (total < 10) return 'All ten fingers: the full band';
+		return camera ? 'Pinch and hold to conduct' : 'Hold Shift to conduct';
 	}
 
 	let toast = '';
@@ -889,6 +890,11 @@
 							{clip ? `Stop and save (${clock(clipSeconds)})` : 'Record a clip'}
 						</button>
 					{/if}
+					{#if hud.music?.conducted}
+						<button type="button" class="source" on:click={() => performance_.resetDials()}>
+							Reset the dials
+						</button>
+					{/if}
 					<button type="button" class="source" on:click={goFullscreen}>Fullscreen</button>
 				</div>
 				<p class="message" role="status" aria-live="polite">{message}</p>
@@ -910,6 +916,11 @@
 						<li>
 							<b>Two hands</b>: apart is more echo. Clap for a clap. Both fists freeze it, and
 							opening both hands is the drop
+						</li>
+						<li>
+							<b>Conducting</b>: pinch and hold over a name at the top, then raise or lower your
+							hand. Drums, bass, keys and strings come in and go out. Tempo, volume, key and mood
+							change. With a mouse, hold Shift and move
 						</li>
 						<li>
 							<b>Signs</b>: thumb up or down for an octave, pinch to pluck, I-love-you for hype,
