@@ -37,3 +37,19 @@ export function ulamCoords(n: number): [number, number] {
 			return [-k + along, -k]; // bottom edge, going right
 	}
 }
+
+/**
+ * The Sacks spiral: the integer n sits at radius sqrt(n) and at angle 2*pi*sqrt(n), so every perfect
+ * square lies on one ray out of the origin. The primes then bend into curves. Returns [x, z].
+ */
+export function sacksCoords(n: number): [number, number] {
+	if (n < 0) throw new RangeError('sacksCoords needs n >= 0');
+	const r = Math.sqrt(n);
+	const a = 2 * Math.PI * r;
+	return [r * Math.cos(a), r * Math.sin(a)];
+}
+
+/** The gap from each prime to the next one. The last prime gets the gap to the next odd number. */
+export function primeGaps(primes: readonly number[]): number[] {
+	return primes.map((p, i) => (primes[i + 1] ?? p + 2) - p);
+}
