@@ -539,6 +539,22 @@
 		text-align: center;
 	}
 
+	/* A table wider than a phone must scroll inside its own box, or it widens
+	   the whole page. Tighter cells let most tables fit without scrolling. */
+	@media (max-width: 640px) {
+		.cms-content :global(table) {
+			display: block;
+			overflow-x: auto;
+			font-size: 0.75rem;
+			line-height: 1.5;
+			margin-bottom: var(--spacing-md);
+		}
+		.cms-content :global(th),
+		.cms-content :global(td) {
+			padding: var(--spacing-xs);
+		}
+	}
+
 	/* Byline inside body content, for posts with a co-author worth naming. The
 	   wrapper <p> carries the class (the sanitizer allows class on p). */
 	.cms-content :global(.byline) {
